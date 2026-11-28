@@ -25,6 +25,7 @@
 #include <fstream>
 #include <pwd.h>
 #include <glib.h>
+#include <list>
 #include <linux/vt.h>
 #include <sys/ioctl.h>
 #include <sys/wait.h>
@@ -46,9 +47,12 @@ namespace JappeStudios::JappeOS::JappeOSCore::Services::SessionManager
                                                        _object(*_conn, GetBaseObjectPath()),
                                                        _iface(_object.CreateInterface(GetBaseInterface()))
     {
-        _iface.RegisterMethod("CreateSession", [&](const auto& m) { OnCreateSession(m); });
-        _iface.RegisterMethod("StopSession",   [&](const auto& m) { OnStopSession(m); });
-        _iface.RegisterMethod("ListSessions",  [&](const auto& m) { OnListSessions(m); });
+        _iface.RegisterMethod("CreateSession",   [&](const auto& m) { OnCreateSession(m); });
+        _iface.RegisterMethod("StopSession",     [&](const auto& m) { OnStopSession(m); });
+        _iface.RegisterMethod("ListSessions",    [&](const auto& m) { OnListSessions(m); });
+        _iface.RegisterMethod("LockSession",     [&](const auto& m) { OnLockSession(m); });
+        _iface.RegisterMethod("UnlockSession",   [&](const auto& m) { OnUnlockSession(m); });
+        _iface.RegisterMethod("IsSessionLocked", [&](const auto& m) { OnIsSessionLocked(m); });
 
         _isLiveEnvironment = OsUtils::IsLiveOrInstallationEnvironment();
         g_idle_add(
@@ -316,6 +320,189 @@ namespace JappeStudios::JappeOS::JappeOSCore::Services::SessionManager
         reply.Send(*_conn);
     }
 
+    void SessionManagerService::OnLockSession(const Message& message)
+    {
+        SharedPolicy(message);
+
+        const auto [sessionId] = message.GetArgs<std::string>();
+        const auto sender = message.GetSender();
+        const auto senderUid = _conn->GetUnixUser(sender);
+
+        const auto it = _sessions.find(sessionId);
+        if (it == _sessions.end())
+        {
+            throw DBusException(
+                DBUS_ERROR_INVALID_ARGS,
+                "No such session"
+            );
+        }
+
+        const auto session = &it->second;
+        if (senderUid != session->uid)
+        {
+            throw DBusException(
+                DBUS_ERROR_ACCESS_DENIED,
+                "Session is not owned by this user"
+            );
+        }
+
+        if (session->isLocked)
+        {
+            throw DBusException(
+                DBUS_ERROR_FAILED,
+                "The session is already locked"
+            );
+        }
+
+        if (session->isGreeter)
+        {
+            throw DBusException(
+                DBUS_ERROR_FAILED,
+                "A greeter session cannot be locked"
+            );
+        }
+
+        if (session->starting || !session->graphicalSessionStarted)
+        {
+            throw DBusException(
+                DBUS_ERROR_FAILED,
+                "The session is still starting"
+            );
+        }
+
+        auto fwd = Message::CreateMethodCall(
+            "org.freedesktop.login1",
+            ObjectPath("/org/freedesktop/login1"),
+            InterfaceName("org.freedesktop.login1.Manager"),
+            "LockSession"
+        );
+        fwd.SetArgs(session->id);
+        fwd.SendWithReplyIgnore(*_conn);
+
+        Log().Info("Locked session `" + sessionId + "` for user `" + session->username + "`.");
+        Message::CreateMethodReturn(message).Send(*_conn);
+
+        try
+        {
+            EmitSessionLocked(sessionId);
+        }
+        catch (...)
+        {
+            Log().Notice("EmitSessionLocked failed for session `" + sessionId + "`.");
+        }
+    }
+
+    void SessionManagerService::OnUnlockSession(const Message& message)
+    {
+        SharedPolicy(message);
+
+        const auto [sessionId, password] = message.GetArgs<std::string, std::string>();
+        const auto sender = message.GetSender();
+        const auto senderUid = _conn->GetUnixUser(sender);
+
+        const auto it = _sessions.find(sessionId);
+        if (it == _sessions.end())
+        {
+            throw DBusException(
+                DBUS_ERROR_INVALID_ARGS,
+                "No such session"
+            );
+        }
+
+        const auto session = &it->second;
+        if (senderUid != session->uid)
+        {
+            throw DBusException(
+                DBUS_ERROR_ACCESS_DENIED,
+                "Session is not owned by this user"
+            );
+        }
+
+        if (!session->isLocked)
+        {
+            throw DBusException(
+                DBUS_ERROR_FAILED,
+                "The session is already unlocked"
+            );
+        }
+
+        if (session->isGreeter)
+        {
+            throw DBusException(
+                DBUS_ERROR_FAILED,
+                "A greeter session cannot be unlocked"
+            );
+        }
+
+        if (session->starting || !session->graphicalSessionStarted)
+        {
+            throw DBusException(
+                DBUS_ERROR_FAILED,
+                "The session is still starting"
+            );
+        }
+
+        if (!AuthenticateUser(PAM_SERVICE_UNLOCK, session->username, password))
+        {
+            Log().Notice(std::format("AuthenticateUser failed for `{}`.", session->username));
+            throw DBusException(DBUS_ERROR_ACCESS_DENIED, "Authentication failed");
+        }
+
+        Log().Info("Unlocked session `" + sessionId + "` for user `" + session->username + "`.");
+        Message::CreateMethodReturn(message).Send(*_conn);
+
+        try
+        {
+            EmitSessionUnlocked(sessionId);
+        }
+        catch (...)
+        {
+            Log().Notice("EmitSessionUnlocked failed for session `" + sessionId + "`.");
+        }
+    }
+
+    void SessionManagerService::OnIsSessionLocked(const Message& message)
+    {
+        SharedPolicy(message);
+
+        const auto [sessionId] = message.GetArgs<std::string>();
+        const auto it = _sessions.find(sessionId);
+        if (it == _sessions.end())
+        {
+            throw DBusException(
+                DBUS_ERROR_INVALID_ARGS,
+                "No such session"
+            );
+        }
+
+        const auto session = &it->second;
+        auto reply = Message::CreateMethodReturn(message);
+        reply.SetArgs(session->isLocked);
+        reply.Send(*_conn);
+    }
+
+    void SessionManagerService::EmitSessionLocked(const std::string& sessionId) const
+    {
+        auto signal = Message::CreateSignal(
+            _object.GetPath(),
+            _iface.GetName(),
+            "SessionLocked"
+        );
+        signal.SetArgs(sessionId);
+        signal.Send(*_conn);
+    }
+
+    void SessionManagerService::EmitSessionUnlocked(const std::string& sessionId) const
+    {
+        auto signal = Message::CreateSignal(
+            _object.GetPath(),
+            _iface.GetName(),
+            "SessionUnlocked"
+        );
+        signal.SetArgs(sessionId);
+        signal.Send(*_conn);
+    }
+
     void SessionManagerService::CreateLoginSession()
     {
         if (_isGreeterActive)
@@ -429,7 +616,7 @@ namespace JappeStudios::JappeOS::JappeOSCore::Services::SessionManager
         {
             const char* pamService = pamServiceOverride
                 ? pamServiceOverride
-                : isLoginSession ? PAM_GREETER_SERVICE : PAM_LOGIN_SERVICE;
+                : isLoginSession ? PAM_SERVICE_GREETER : PAM_SERVICE_LOGIN;
 
             AuthenticateAndOpenPAMSession(
                 pamService,
@@ -647,7 +834,7 @@ namespace JappeStudios::JappeOS::JappeOSCore::Services::SessionManager
                     uid,
                     seat,
                     false,
-                    PAM_LOGIN_NOPASSWORD_SERVICE
+                    PAM_SERVICE_LOGIN_NOPASSWORD
                 );
                 return true;
             }
@@ -675,7 +862,7 @@ namespace JappeStudios::JappeOS::JappeOSCore::Services::SessionManager
             std::string sessionId;
             uid_t uid;
             std::string seat;
-            CreateSession(username, "", sessionId, uid, seat, false, PAM_LOGIN_NOPASSWORD_SERVICE);
+            CreateSession(username, "", sessionId, uid, seat, false, PAM_SERVICE_LOGIN_NOPASSWORD);
         }
         catch (const std::exception& e)
         {
@@ -743,19 +930,8 @@ namespace JappeStudios::JappeOS::JappeOSCore::Services::SessionManager
             pam_set_item(pamh, PAM_RUSER, username.c_str());
             pam_set_item(pamh, PAM_TTY, ttyPath.c_str());
 
-            // Authenticate
-            retval = pam_authenticate(pamh, 0);
-            if (retval != PAM_SUCCESS)
-            {
-                write(status_pipe[1], &status, 1);
-                close(status_pipe[1]);
-                close(control_pipe[0]);
-                pam_end(pamh, retval);
-                _exit(1);
-            }
-
-            // Account management
-            retval = pam_acct_mgmt(pamh, 0);
+            // Authenticate and handle account management
+            retval = AuthenticatePAM(pamh);
             if (retval != PAM_SUCCESS)
             {
                 write(status_pipe[1], &status, 1);
@@ -835,6 +1011,49 @@ namespace JappeStudios::JappeOS::JappeOSCore::Services::SessionManager
         outVTNumber = tty_num;
 
         explicit_bzero(convctx.password.data(), convctx.password.size());
+    }
+
+    int SessionManagerService::AuthenticatePAM(pam_handle_t* pamh)
+    {
+        int retval = pam_authenticate(pamh, 0);
+        if (retval != PAM_SUCCESS)
+            return retval;
+
+        retval = pam_acct_mgmt(pamh, 0);
+        return retval;
+    }
+
+    bool SessionManagerService::AuthenticateUser(const std::string& service,
+                                                 const std::string& username,
+                                                 const std::string& password)
+    {
+        pam_conv conv{};
+        PamConversationCtx convctx{password};
+
+        conv.conv = &PAMConversation;
+        conv.appdata_ptr = &convctx;
+
+        pam_handle_t* pamh = nullptr;
+
+        int retval = pam_start(
+            service.c_str(),
+            username.c_str(),
+            &conv,
+            &pamh
+        );
+
+        if (retval == PAM_SUCCESS)
+        {
+            retval = AuthenticatePAM(pamh);
+            pam_end(pamh, retval);
+        }
+
+        explicit_bzero(
+            convctx.password.data(),
+            convctx.password.size()
+        );
+
+        return retval == PAM_SUCCESS;
     }
 
     void SessionManagerService::ConnectUserManager(const std::string& sessionId)

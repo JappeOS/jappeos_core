@@ -2,5 +2,9 @@
 <project version="4">
   <component name="VcsDirectoryMappings">
     <mapping directory="$PROJECT_DIR$" vcs="Git" />
+    <mapping directory="$PROJECT_DIR$/jappeos_core/cmake-build-debug/_deps/nlohmann_json-src" vcs="Git" />
+    <mapping directory="$PROJECT_DIR$/jappeos_core/cmake-build-release/_deps/nlohmann_json-src" vcs="Git" />
+    <mapping directory="$PROJECT_DIR$/jappeos_notification_manager/cmake-build-debug/_deps/jappeos_daemon_core-src" vcs="Git" />
+    <mapping directory="$PROJECT_DIR$/jappeos_system_notification_agent/cmake-build-debug/_deps/jappeos_daemon_core-src" vcs="Git" />
   </component>
 </project>

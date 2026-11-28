@@ -52,6 +52,7 @@ namespace JappeStudios::JappeOS::JappeOSCore::Services::SessionManager
         std::shared_ptr<Utils::DBusPeer> manager;
         ObjectPath         unitPath;
         bool               isGreeter = false;
+        bool               isLocked = false;
         bool               graphicalSessionStarted = false;
         bool               starting = true;
         std::vector<std::string> startJobs;
@@ -64,19 +65,18 @@ namespace JappeStudios::JappeOS::JappeOSCore::Services::SessionManager
         ~SessionManagerService() override;
         [[nodiscard]] std::string GetName() const override { return "SessionManagerService"; }
 
-        [[nodiscard]] bool IsLiveEnvironment() const { return _isLiveEnvironment; }
         bool IsManagedUserSession(uid_t uid) const;
         [[nodiscard]] bool IsPrivilegedClientProcess(pid_t pid, bool allowChildProcesses = false) const;
 
     public:
-        static constexpr bool USE_SESSION_MANAGER_CREATE_VT_SWITCH_DELAY = false; // TODO: (used for debugging)
         static constexpr auto JOS_CORE_SESSION_BINARY      = "/usr/lib/jappeos_core/jappeos_session";
         static constexpr auto JOS_INSTALLER_BINARY         = "/opt/jappeos_installer/jappeos_installer";
         static constexpr auto JOS_DESKTOP_BINARY           = "/usr/bin/jappeos_desktop";
         static constexpr auto JOS_GREETER_BINARY           = "/usr/bin/jappeos_greeter";
-        static constexpr auto PAM_GREETER_SERVICE          = "jappeos-greeter";
-        static constexpr auto PAM_LOGIN_SERVICE            = "jappeos-login";
-        static constexpr auto PAM_LOGIN_NOPASSWORD_SERVICE = "jappeos-login-nopassword";
+        static constexpr auto PAM_SERVICE_GREETER          = "jappeos-greeter";
+        static constexpr auto PAM_SERVICE_LOGIN            = "jappeos-login";
+        static constexpr auto PAM_SERVICE_LOGIN_NOPASSWORD = "jappeos-login-nopassword";
+        static constexpr auto PAM_SERVICE_UNLOCK           = "jappeos-unlock";
         static constexpr auto JOS_DESKTOP_NAME             = "JappeOS Desktop";
         static constexpr auto JOS_GREETER_USER             = "jos-greeter";
 
@@ -98,6 +98,11 @@ namespace JappeStudios::JappeOS::JappeOSCore::Services::SessionManager
         void OnCreateSession(const Message& message);
         void OnStopSession(const Message& message);
         void OnListSessions(const Message& message) const;
+        void OnLockSession(const Message& message);
+        void OnUnlockSession(const Message& message);
+        void OnIsSessionLocked(const Message& message);
+        void EmitSessionLocked(const std::string& sessionId) const;
+        void EmitSessionUnlocked(const std::string& sessionId) const;
 
         // Internal methods
 
@@ -119,6 +124,10 @@ namespace JappeStudios::JappeOS::JappeOSCore::Services::SessionManager
                                            int& outControlFd,
                                            pid_t& outChildPid,
                                            int& outVTNumber);
+        int AuthenticatePAM(pam_handle_t* pamh);
+        bool AuthenticateUser(const std::string& service,
+                              const std::string& username,
+                              const std::string& password);
         void ConnectUserManager(const std::string& sessionId);
         void RefreshSessionState(const std::string& sessionId);
         void HandleSessionJobRemoved(const std::string& sessionId, const Message& message);

@@ -17,5 +17,27 @@
     <method name="ListSessions">
       <arg name="sessions" type="a(ssuss)" direction="out"/>
     </method>
+
+    <method name="LockSession">
+      <arg name="sessionId" type="s" direction="in"/>
+    </method>
+
+    <method name="UnlockSession">
+      <arg name="sessionId" type="s" direction="in"/>
+      <arg name="password" type="s" direction="in"/>
+    </method>
+
+    <method name="IsSessionLocked">
+      <arg name="sessionId" type="s" direction="in"/>
+      <arg name="locked" type="b" direction="out"/>
+    </method>
+
+    <signal name="SessionLocked">
+      <arg name="sessionId" type="s"/>
+    </signal>
+
+    <signal name="SessionUnlocked">
+      <arg name="sessionId" type="s"/>
+    </signal>
   </interface>
 </node>
