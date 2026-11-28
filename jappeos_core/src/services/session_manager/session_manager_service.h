@@ -98,6 +98,7 @@ namespace JappeStudios::JappeOS::JappeOSCore::Services::SessionManager
         void OnCreateSession(const Message& message);
         void OnStopSession(const Message& message);
         void OnListSessions(const Message& message) const;
+        void OnGetSessionID(const Message& message) const;
         void OnLockSession(const Message& message);
         void OnUnlockSession(const Message& message);
         void OnIsSessionLocked(const Message& message);

@@ -18,6 +18,10 @@
       <arg name="sessions" type="a(ssuss)" direction="out"/>
     </method>
 
+    <method name="GetSessionID">
+      <arg name="sessionId" type="s" direction="out"/>
+    </method>
+
     <method name="LockSession">
       <arg name="sessionId" type="s" direction="in"/>
     </method>

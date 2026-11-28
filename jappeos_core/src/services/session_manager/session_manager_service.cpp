@@ -50,6 +50,7 @@ namespace JappeStudios::JappeOS::JappeOSCore::Services::SessionManager
         _iface.RegisterMethod("CreateSession",   [&](const auto& m) { OnCreateSession(m); });
         _iface.RegisterMethod("StopSession",     [&](const auto& m) { OnStopSession(m); });
         _iface.RegisterMethod("ListSessions",    [&](const auto& m) { OnListSessions(m); });
+        _iface.RegisterMethod("GetSessionID",    [&](const auto& m) { OnGetSessionID(m); });
         _iface.RegisterMethod("LockSession",     [&](const auto& m) { OnLockSession(m); });
         _iface.RegisterMethod("UnlockSession",   [&](const auto& m) { OnUnlockSession(m); });
         _iface.RegisterMethod("IsSessionLocked", [&](const auto& m) { OnIsSessionLocked(m); });
@@ -317,6 +318,34 @@ namespace JappeStudios::JappeOS::JappeOSCore::Services::SessionManager
 
         auto reply = Message::CreateMethodReturn(message);
         reply.SetArgs(list);
+        reply.Send(*_conn);
+    }
+
+    void SessionManagerService::OnGetSessionID(const Message& message) const
+    {
+        SharedPolicy(message);
+
+        const auto sender = message.GetSender();
+        const auto senderUid = _conn->GetUnixUser(sender);
+        const SessionInfo* session = nullptr;
+
+        for (const auto &value: _sessions | std::views::values)
+        {
+            if (value.uid != senderUid) continue;
+            session = &value;
+            break;
+        }
+
+        if (!session)
+        {
+            throw DBusException(
+                DBUS_ERROR_INVALID_ARGS,
+                "Invalid session"
+            );
+        }
+
+        auto reply = Message::CreateMethodReturn(message);
+        reply.SetArgs(session->id);
         reply.Send(*_conn);
     }
 
