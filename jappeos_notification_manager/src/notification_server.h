@@ -189,7 +189,7 @@ namespace JappeStudios::JappeOS::NotificationManager
         void OnNotify(const Message& message);
         void OnCloseNotification(const Message& message);
 
-        void AddNotification(Notification notification);
+        void AddReplaceNotification(Notification notification);
         bool NotificationExistsWithIterators(
             uint32_t notificationId,
             std::map<uint32_t, std::shared_ptr<const Notification>>::iterator& it,

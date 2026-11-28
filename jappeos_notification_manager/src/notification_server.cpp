@@ -178,7 +178,17 @@ namespace JappeStudios::JappeOS::NotificationManager
         const auto& sender = message.GetSender();
         uint32_t notificationId = replacesId;
         if (notificationId == 0)
+        {
+            // The received notification does not replace a previous one.
             notificationId = _currentUid++;
+        }
+        else
+        {
+            const auto& it = _notificationsByUid.find(notificationId);
+            const std::string foundSender = it != _notificationsByUid.end() ? it->second->sender : "";
+            if (sender != foundSender)
+                throw DBusException(DBUS_ERROR_FAILED);
+        }
 
         std::vector<NotificationAction> actionsNew{};
         bool isId = true;
@@ -200,7 +210,7 @@ namespace JappeStudios::JappeOS::NotificationManager
             isId = !isId;
         }
 
-        AddNotification(Notification{
+        AddReplaceNotification(Notification{
             .id = notificationId,
             .sender = sender,
             .appName = appName,
@@ -233,7 +243,7 @@ namespace JappeStudios::JappeOS::NotificationManager
         Message::CreateMethodReturn(message).Send(_conn);
     }
 
-    void NotificationServer::AddNotification(Notification notification)
+    void NotificationServer::AddReplaceNotification(Notification notification)
     {
         auto notif = std::make_shared<const Notification>(std::move(notification));
         if (notif->id == 0)
@@ -370,7 +380,7 @@ namespace JappeStudios::JappeOS::NotificationManager
 
     void NotificationServer::ArchiveNotification(const Notification& notification)
     {
-        AddNotification(Notification{
+        AddReplaceNotification(Notification{
             .id = notification.id,
             .sender = notification.sender,
             .archived = true,
