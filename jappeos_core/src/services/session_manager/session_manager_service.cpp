@@ -279,15 +279,6 @@ namespace JappeStudios::JappeOS::JappeOSCore::Services::SessionManager
     void SessionManagerService::OnListSessions(const Message& message) const
     {
         SharedPolicy(message);
-        const auto sender = message.GetSender();
-        const auto senderUid = _conn->GetUnixUser(sender);
-        if (senderUid != 0)
-        {
-            throw DBusException(
-                DBUS_ERROR_ACCESS_DENIED,
-                "Only root may list sessions"
-            );
-        }
 
         std::vector<std::tuple<
             std::string,
