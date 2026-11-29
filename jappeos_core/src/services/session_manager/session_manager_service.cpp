@@ -399,6 +399,7 @@ namespace JappeStudios::JappeOS::JappeOSCore::Services::SessionManager
         fwd.SetArgs(session->id);
         fwd.SendWithReplyIgnore(*_conn);
 
+        session->isLocked = true;
         Log().Info("Locked session `" + sessionId + "` for user `" + session->username + "`.");
         Message::CreateMethodReturn(message).Send(*_conn);
 
@@ -468,6 +469,7 @@ namespace JappeStudios::JappeOS::JappeOSCore::Services::SessionManager
             throw DBusException(DBUS_ERROR_ACCESS_DENIED, "Authentication failed");
         }
 
+        session->isLocked = false;
         Log().Info("Unlocked session `" + sessionId + "` for user `" + session->username + "`.");
         Message::CreateMethodReturn(message).Send(*_conn);
 
