@@ -81,6 +81,61 @@ namespace JappeStudios::JappeOS::JappeOSCore
     };
 
     /**
+     * @brief Owning Unix file descriptor, marshalled as D-Bus type 'h'.
+     *
+     * Adopt transfers ownership; Duplicate borrows and duplicates an existing fd.
+     * Copies duplicate with FD_CLOEXEC; moves transfer ownership. Destruction
+     * closes the descriptor. Duplicates share the underlying file offset/status.
+     * An empty or moved-from value has Get() == -1 and cannot be sent.
+     */
+    class UnixFd
+    {
+    public:
+        UnixFd() noexcept = default;
+        ~UnixFd();
+
+        UnixFd(const UnixFd& other);
+        UnixFd& operator=(const UnixFd& other);
+
+        UnixFd(UnixFd&& other) noexcept : _fd(other.Release()) {}
+        UnixFd& operator=(UnixFd&& other) noexcept;
+
+        /**
+         * @brief Requires a valid descriptor. Preserves its existing descriptor flags.
+         * @param fd The file descriptor to adopt
+         * @return The UnixFd instance
+         */
+        [[nodiscard]] static UnixFd Adopt(int fd);
+
+        /**
+         * @brief Leaves fd owned by the caller; throws std::system_error on failure.
+         * @param fd The file descriptor to duplicate
+         * @return The UnixFd instance
+         */
+        [[nodiscard]] static UnixFd Duplicate(int fd);
+
+        /**
+         * @return The file descriptor
+         */
+        [[nodiscard]] int Get() const noexcept { return _fd; }
+
+        /**
+         * @return Whether the file descriptor is valid
+         */
+        [[nodiscard]] bool IsValid() const noexcept { return _fd >= 0; }
+        //
+        /**
+         * @brief Transfers ownership to the caller, who must close the returned fd.
+         * @return The file descriptor
+         */
+        [[nodiscard]] int Release() noexcept { return std::exchange(_fd, -1); }
+
+    private:
+        explicit UnixFd(const int fd) noexcept : _fd(fd) {}
+        int _fd{-1};
+    };
+
+    /**
      * @brief Simple helper method to append to a DBusMessageIter.
      */
     static void AppendValue(DBusMessageIter& it, const int type, const void* value)
@@ -214,6 +269,12 @@ namespace JappeStudios::JappeOS::JappeOSCore
     struct DBusSignatureTraits
     {
         static_assert(alwaysFalse<T>, "Unsupported D-Bus type");
+    };
+
+    template<>
+    struct DBusSignatureTraits<UnixFd>
+    {
+        static const char* get() { return DBUS_TYPE_UNIX_FD_AS_STRING; }
     };
 
     template<>
@@ -544,6 +605,19 @@ namespace JappeStudios::JappeOS::JappeOSCore
 #pragma region SetTraits
 
     template<>
+    struct DBusSetTraits<UnixFd>
+    {
+        static constexpr int type = DBUS_TYPE_UNIX_FD;
+        static void append(DBusMessageIter& it, const UnixFd& value)
+        {
+            if (!value.IsValid())
+                throw DBusException(DBUS_ERROR_INVALID_ARGS, "Cannot send an empty UnixFd");
+            const int fd = value.Get();
+            AppendValue(it, type, &fd); // libdbus duplicates it into the message.
+        }
+    };
+
+    template<>
     struct DBusSetTraits<bool>
     {
         static constexpr int type = DBUS_TYPE_BOOLEAN;
@@ -820,6 +894,27 @@ namespace JappeStudios::JappeOS::JappeOSCore
 
     // ========== GET TRAITS ==========
 #pragma region GetTraits
+
+    template<>
+    struct DBusGetTraits<UnixFd>
+    {
+        static constexpr int type = DBUS_TYPE_UNIX_FD;
+        static UnixFd get(DBusMessageIter& it)
+        {
+            // Validate here too: container readers call traits directly.
+            if (dbus_message_iter_get_arg_type(&it) != type)
+                throw DBusException(DBUS_ERROR_INVALID_ARGS, "Expected a Unix file descriptor");
+
+            int fd = -1;
+            dbus_message_iter_get_basic(&it, &fd);
+            if (fd < 0)
+                throw DBusException(DBUS_ERROR_FAILED, "Cannot duplicate D-Bus file descriptor");
+
+            auto value = UnixFd::Adopt(fd);
+            dbus_message_iter_next(&it);
+            return value;
+        }
+    };
 
     template<>
     struct DBusGetTraits<bool>
@@ -1128,6 +1223,9 @@ namespace JappeStudios::JappeOS::JappeOSCore
 
             switch (argType)
             {
+                case DBUS_TYPE_UNIX_FD:
+                    return DBusVariant::make(DBusGetTraits<UnixFd>::get(it));
+
                 case DBUS_TYPE_BOOLEAN:
                     return DBusVariant::make(DBusGetTraits<bool>::get(it));
 
@@ -1321,6 +1419,11 @@ namespace JappeStudios::JappeOS::JappeOSCore
          * @return Raw DBusConnection pointer (still owned by this object)
          */
         [[nodiscard]] DBusConnection* GetRawConnection() const;
+
+        /**
+         * @brief Whether this connection negotiated Unix descriptor passing.
+         */
+        [[nodiscard]] bool CanSendUnixFd() const;
 
         /**
          * @brief Registers an object to handle messages for a specific path.
@@ -1526,6 +1629,7 @@ namespace JappeStudios::JappeOS::JappeOSCore
         size_t _index;
         std::string _match;
         bool _active{true};
+        std::unique_ptr<SignalSubscription> _ownerSubscription;
 
         void AddMatchRule() const;
         void RemoveMatchRule() const;
@@ -2325,6 +2429,12 @@ namespace JappeStudios::JappeOS::JappeOSCore
      *
      * Provides high-level methods for calling methods and accessing properties
      * on remote D-Bus objects without dealing with message construction directly.
+     * Well-known bus names follow service restarts; unique names stay bound to
+     * one connection. Calls during downtime can fail and are never retried.
+     * Remote object paths and application caches may need rebuilding on restart.
+     * This does not reconnect a disconnected bus or private peer connection.
+     * The Connection must outlive the proxy and all returned subscriptions;
+     * dispatch and subscription changes must run on the same thread.
      */
     class Proxy
     {
@@ -2518,6 +2628,18 @@ namespace JappeStudios::JappeOS::JappeOSCore
                 newHandler
             );
         }
+
+        /**
+         * @brief Observes service arrival, departure, and owner replacement.
+         *
+         * The callback receives old and new unique names (empty means absent).
+         * No initial notification is emitted. Keep the returned subscription
+         * alive and dispatch Connection messages to receive changes. On arrival,
+         * callers can re-read properties or rediscover service-owned objects.
+         * Only available for bus destinations, not private peers.
+         */
+        [[nodiscard]] SignalSubscription SubscribeOwnerChanged(
+            std::function<void(const std::string&, const std::string&)> handler) const;
 
         [[nodiscard]] const std::string& GetBusName() const { return _busName; }
         [[nodiscard]] const ObjectPath& GetPath() const { return _path; }
