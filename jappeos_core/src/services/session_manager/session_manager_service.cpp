@@ -43,9 +43,9 @@ namespace JappeStudios::JappeOS::JappeOSCore::Services::SessionManager
 {
 
     SessionManagerService::SessionManagerService(ServiceManager* serviceManager, Connection* conn) :
-                                                       Service(serviceManager, conn),
-                                                       _object(*_conn, GetBaseObjectPath()),
-                                                       _iface(_object.CreateInterface(GetBaseInterface()))
+                                                 Service(serviceManager, conn),
+                                                 _object(*_conn, GetBaseObjectPath()),
+                                                 _iface(_object.CreateInterface(GetBaseInterface()))
     {
         _iface.RegisterMethod("CreateSession",   [&](const auto& m) { OnCreateSession(m); });
         _iface.RegisterMethod("StopSession",     [&](const auto& m) { OnStopSession(m); });
@@ -73,6 +73,17 @@ namespace JappeStudios::JappeOS::JappeOSCore::Services::SessionManager
             },
             this
         );
+
+        _subPrepareForSleep = std::make_unique<SignalSubscription>(
+            _conn->SubscribeSignal(
+                "org.freedesktop.login1",
+                ObjectPath("/org/freedesktop/login1"),
+                InterfaceName("org.freedesktop.login1.Manager"),
+                "PrepareForSleep",
+                [&](const Message& message) { HandlePrepareForSleep(message); }
+            )
+        );
+        PrepareForSleep(false);
     }
 
     SessionManagerService::~SessionManagerService()
@@ -357,8 +368,9 @@ namespace JappeStudios::JappeOS::JappeOSCore::Services::SessionManager
             );
         }
 
-        const auto session = &it->second;
-        if (senderUid != session->uid)
+        auto& session = it->second;
+
+        if (senderUid != session.uid)
         {
             throw DBusException(
                 DBUS_ERROR_ACCESS_DENIED,
@@ -366,51 +378,8 @@ namespace JappeStudios::JappeOS::JappeOSCore::Services::SessionManager
             );
         }
 
-        if (session->isLocked)
-        {
-            throw DBusException(
-                DBUS_ERROR_FAILED,
-                "The session is already locked"
-            );
-        }
-
-        if (session->isGreeter)
-        {
-            throw DBusException(
-                DBUS_ERROR_FAILED,
-                "A greeter session cannot be locked"
-            );
-        }
-
-        if (session->starting || !session->graphicalSessionStarted)
-        {
-            throw DBusException(
-                DBUS_ERROR_FAILED,
-                "The session is still starting"
-            );
-        }
-
-        auto fwd = Message::CreateMethodCall(
-            "org.freedesktop.login1",
-            ObjectPath("/org/freedesktop/login1"),
-            InterfaceName("org.freedesktop.login1.Manager"),
-            "LockSession"
-        );
-        fwd.SetArgs(session->id);
-        fwd.SendWithReplyIgnore(*_conn);
-
-        session->isLocked = true;
-        Log().Info("Locked session `" + sessionId + "` for user `" + session->username + "`.");
+        LockSession(session);
         Message::CreateMethodReturn(message).Send(*_conn);
-
-        try
-        {
-            EmitSessionLocked(sessionId);
-        }
-        catch (...)
-        {
-            Log().Notice("EmitSessionLocked failed for session `" + sessionId + "`.");
-        }
     }
 
     void SessionManagerService::OnUnlockSession(const Message& message)
@@ -430,8 +399,9 @@ namespace JappeStudios::JappeOS::JappeOSCore::Services::SessionManager
             );
         }
 
-        const auto session = &it->second;
-        if (senderUid != session->uid)
+        auto& session = it->second;
+
+        if (senderUid != session.uid)
         {
             throw DBusException(
                 DBUS_ERROR_ACCESS_DENIED,
@@ -439,48 +409,8 @@ namespace JappeStudios::JappeOS::JappeOSCore::Services::SessionManager
             );
         }
 
-        if (!session->isLocked)
-        {
-            throw DBusException(
-                DBUS_ERROR_FAILED,
-                "The session is already unlocked"
-            );
-        }
-
-        if (session->isGreeter)
-        {
-            throw DBusException(
-                DBUS_ERROR_FAILED,
-                "A greeter session cannot be unlocked"
-            );
-        }
-
-        if (session->starting || !session->graphicalSessionStarted)
-        {
-            throw DBusException(
-                DBUS_ERROR_FAILED,
-                "The session is still starting"
-            );
-        }
-
-        if (!AuthenticateUser(PAM_SERVICE_UNLOCK, session->username, password))
-        {
-            Log().Notice(std::format("AuthenticateUser failed for `{}`.", session->username));
-            throw DBusException(DBUS_ERROR_ACCESS_DENIED, "Authentication failed");
-        }
-
-        session->isLocked = false;
-        Log().Info("Unlocked session `" + sessionId + "` for user `" + session->username + "`.");
+        UnlockSession(session, password);
         Message::CreateMethodReturn(message).Send(*_conn);
-
-        try
-        {
-            EmitSessionUnlocked(sessionId);
-        }
-        catch (...)
-        {
-            Log().Notice("EmitSessionUnlocked failed for session `" + sessionId + "`.");
-        }
     }
 
     void SessionManagerService::OnIsSessionLocked(const Message& message)
@@ -523,6 +453,56 @@ namespace JappeStudios::JappeOS::JappeOSCore::Services::SessionManager
         );
         signal.SetArgs(sessionId);
         signal.Send(*_conn);
+    }
+
+    void SessionManagerService::HandlePrepareForSleep(const Message& message)
+    {
+        const auto [goingToSleep] = message.GetArgs<bool>();
+        PrepareForSleep(goingToSleep);
+    }
+
+    void SessionManagerService::PrepareForSleep(const bool goingToSleep)
+    {
+        if (goingToSleep)
+        {
+            ScopeGuard inhibitorGuard([&] { _suspendInhibitFd = UnixFd{}; });
+
+            for (auto &session: _sessions | std::views::values)
+            {
+                if (session.isGreeter || session.isLocked)
+                    continue;
+
+                try
+                {
+                    LockSession(session);
+                }
+                catch (const std::exception& e)
+                {
+                    Log().Notice(
+                        std::format("Failed to lock session `{}` while suspending: {}", session.id, e.what())
+                    );
+                }
+            }
+
+            return;
+        }
+
+        auto fwd = Message::CreateMethodCall(
+            "org.freedesktop.login1",
+            ObjectPath("/org/freedesktop/login1"),
+            InterfaceName("org.freedesktop.login1.Manager"),
+            "Inhibit"
+        );
+
+        fwd.SetArgs(
+            std::string("sleep"),
+            std::string("JappeOS Core"),
+            std::string("Session locking"),
+            std::string("block")
+        );
+
+        auto [fd] = fwd.SendWithReply(*_conn).GetArgs<UnixFd>();
+        _suspendInhibitFd = std::move(fd);
     }
 
     void SessionManagerService::CreateLoginSession()
@@ -893,6 +873,92 @@ namespace JappeStudios::JappeOS::JappeOSCore::Services::SessionManager
         }
 
         return true;
+    }
+
+    void SessionManagerService::LockSession(SessionInfo& session) const
+    {
+        if (session.isLocked)
+        {
+            throw DBusException(
+                DBUS_ERROR_FAILED,
+                "The session is already locked"
+            );
+        }
+
+        if (session.isGreeter)
+        {
+            throw DBusException(
+                DBUS_ERROR_FAILED,
+                "A greeter session cannot be locked"
+            );
+        }
+
+        auto fwd = Message::CreateMethodCall(
+            "org.freedesktop.login1",
+            ObjectPath("/org/freedesktop/login1"),
+            InterfaceName("org.freedesktop.login1.Manager"),
+            "LockSession"
+        );
+        fwd.SetArgs(session.id);
+        fwd.SendWithReplyIgnore(*_conn);
+
+        session.isLocked = true;
+        Log().Info("Locked session `" + session.id + "` for user `" + session.username + "`.");
+
+        try
+        {
+            EmitSessionLocked(session.id);
+        }
+        catch (...)
+        {
+            Log().Notice("EmitSessionLocked failed for session `" + session.id + "`.");
+        }
+    }
+
+    void SessionManagerService::UnlockSession(SessionInfo& session, const std::string& password)
+    {
+        if (!session.isLocked)
+        {
+            throw DBusException(
+                DBUS_ERROR_FAILED,
+                "The session is already unlocked"
+            );
+        }
+
+        if (session.isGreeter)
+        {
+            throw DBusException(
+                DBUS_ERROR_FAILED,
+                "A greeter session cannot be unlocked"
+            );
+        }
+
+        if (!AuthenticateUser(PAM_SERVICE_UNLOCK, session.username, password))
+        {
+            Log().Notice(std::format("AuthenticateUser failed for `{}`.", session.username));
+            throw DBusException(DBUS_ERROR_ACCESS_DENIED, "Authentication failed");
+        }
+
+        auto fwd = Message::CreateMethodCall(
+            "org.freedesktop.login1",
+            ObjectPath("/org/freedesktop/login1"),
+            InterfaceName("org.freedesktop.login1.Manager"),
+            "UnlockSession"
+        );
+        fwd.SetArgs(session.id);
+        fwd.SendWithReplyIgnore(*_conn);
+
+        session.isLocked = false;
+        Log().Info("Unlocked session `" + session.id + "` for user `" + session.username + "`.");
+
+        try
+        {
+            EmitSessionUnlocked(session.id);
+        }
+        catch (...)
+        {
+            Log().Notice("EmitSessionUnlocked failed for session `" + session.id + "`.");
+        }
     }
 
     void SessionManagerService::AuthenticateAndOpenPAMSession(const std::string& service,

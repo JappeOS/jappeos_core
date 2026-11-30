@@ -86,6 +86,8 @@ namespace JappeStudios::JappeOS::JappeOSCore::Services::SessionManager
         std::map<std::string, pam_handle_t*> _activePAMHandles;
         std::map<std::string, SessionInfo>   _sessions;
         std::map<std::string, std::vector<std::unique_ptr<SignalSubscription>>> _sessionSubscriptions;
+        std::unique_ptr<SignalSubscription> _subPrepareForSleep;
+        UnixFd      _suspendInhibitFd;
         std::string _greeterSessionID;
         bool        _isGreeterActive = false;
         bool        _isLiveEnvironment;
@@ -104,8 +106,11 @@ namespace JappeStudios::JappeOS::JappeOSCore::Services::SessionManager
         void OnIsSessionLocked(const Message& message);
         void EmitSessionLocked(const std::string& sessionId) const;
         void EmitSessionUnlocked(const std::string& sessionId) const;
+        void HandlePrepareForSleep(const Message& message);
 
         // Internal methods
+
+        void PrepareForSleep(bool goingToSleep);
 
         void CreateLoginSession();
         void StopLoginSession();
@@ -118,6 +123,8 @@ namespace JappeStudios::JappeOS::JappeOSCore::Services::SessionManager
                            const char* pamServiceOverride = nullptr);
         void StopSession(std::string sessionId);
         bool TryAutologinSession();
+        void LockSession(SessionInfo& session) const;
+        void UnlockSession(SessionInfo& session, const std::string& password);
 
         void AuthenticateAndOpenPAMSession(const std::string& service,
                                            const std::string& username,
