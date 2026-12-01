@@ -498,7 +498,7 @@ namespace JappeStudios::JappeOS::JappeOSCore::Services::SessionManager
             std::string("sleep"),
             std::string("JappeOS Core"),
             std::string("Session locking"),
-            std::string("block")
+            std::string("delay")
         );
 
         auto [fd] = fwd.SendWithReply(*_conn).GetArgs<UnixFd>();
