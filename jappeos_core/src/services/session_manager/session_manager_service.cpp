@@ -521,8 +521,15 @@ namespace JappeStudios::JappeOS::JappeOSCore::Services::SessionManager
     {
         _goingToSleep = goingToSleep;
 
+        if (_subSleepAllSessionsConfirmedLocked.has_value())
+        {
+            _onAllSessionsConfirmedLocked.Unsubscribe(_subSleepAllSessionsConfirmedLocked.value());
+            _subSleepAllSessionsConfirmedLocked = std::nullopt;
+        }
+
         if (goingToSleep)
         {
+            // When going to sleep, lock all sessions.
             for (auto &session: _sessions | std::views::values)
             {
                 if (session.isGreeter || session.isLocked)
@@ -540,9 +547,30 @@ namespace JappeStudios::JappeOS::JappeOSCore::Services::SessionManager
                 }
             }
 
-            const size_t sub = _onAllSessionsConfirmedLocked.Subscribe([&]
+            // All sessions are confirmed-locked now. Release the inhibitor lock to let sleep proceed.
+            if (AllSessionsConfirmedLocked())
             {
-                ScopeGuard unsubGuard([&] { _onAllSessionsConfirmedLocked.Unsubscribe(sub); });
+                _suspendInhibitFd = UnixFd{};
+                return;
+            }
+
+            // Not all sessions are currently locked. Release the inhibitor lock when all are confirmed to be locked.
+            // If a session cannot be confirmed to be locked in time, it will reach its timeout and the event
+            // below will fire anyway.
+            // The event could never fire if a session somehow unlocks while going to sleep (prevented in UnlockSession),
+            // or if locking the session fails. If the event is not unsubscribed from its handler, the unsubscription
+            // happens at the top of this (PrepareForSleep) method anyway.
+            _subSleepAllSessionsConfirmedLocked = _onAllSessionsConfirmedLocked.Subscribe([&]
+            {
+                if (!_subSleepAllSessionsConfirmedLocked.has_value())
+                    return;
+
+                ScopeGuard unsubGuard([&]
+                {
+                    _onAllSessionsConfirmedLocked.Unsubscribe(_subSleepAllSessionsConfirmedLocked.value());
+                    _subSleepAllSessionsConfirmedLocked = std::nullopt;
+                });
+
                 if (_goingToSleep)
                     _suspendInhibitFd = UnixFd{};
             });
@@ -558,7 +586,7 @@ namespace JappeStudios::JappeOS::JappeOSCore::Services::SessionManager
             std::string("delay")
         );
 
-        _suspendInhibitFd = std::move(fd);
+        _suspendInhibitFd = std::move(fd); // <-- releases old lock
     }
 
     void SessionManagerService::CreateLoginSession()
@@ -1015,6 +1043,14 @@ namespace JappeStudios::JappeOS::JappeOSCore::Services::SessionManager
             );
         }
 
+        if (_goingToSleep)
+        {
+            throw DBusException(
+                DBUS_ERROR_FAILED,
+                "Session cannot be unlocked while going to sleep"
+            );
+        }
+
         if (!AuthenticateUser(PAM_SERVICE_UNLOCK, session.username, password))
         {
             Log().Notice(std::format("AuthenticateUser failed for `{}`.", session.username));
@@ -1058,16 +1094,7 @@ namespace JappeStudios::JappeOS::JappeOSCore::Services::SessionManager
 
         Log().Info(std::format("Session `{}` is confirmed to be locked by its shell.", session.id));
 
-        bool allLocked = true;
-        for (const auto &sess: _sessions | std::views::values)
-        {
-            if (sess.isGreeter || sess.isConfirmedLocked)
-                continue;
-            allLocked = false;
-            break;
-        }
-
-        if (allLocked)
+        if (AllSessionsConfirmedLocked())
         {
             Log().Info("All sessions are confirmed to be locked by their shell.");
             try
@@ -1079,6 +1106,19 @@ namespace JappeStudios::JappeOS::JappeOSCore::Services::SessionManager
                 Log().Err(std::format("Failure while handling event _onAllSessionsConfirmedLocked: {}", e.what()));
             }
         }
+    }
+
+    bool SessionManagerService::AllSessionsConfirmedLocked()
+    {
+        bool allLocked = true;
+        for (const auto &sess: _sessions | std::views::values)
+        {
+            if (sess.isGreeter || sess.isConfirmedLocked)
+                continue;
+            allLocked = false;
+            break;
+        }
+        return allLocked;
     }
 
     void SessionManagerService::AuthenticateAndOpenPAMSession(const std::string& service,

@@ -92,6 +92,7 @@ namespace JappeStudios::JappeOS::JappeOSCore::Services::SessionManager
         std::map<std::string, SessionInfo>   _sessions;
         std::map<std::string, std::vector<std::unique_ptr<SignalSubscription>>> _sessionSubscriptions;
         std::unique_ptr<SignalSubscription> _subPrepareForSleep;
+        std::optional<size_t> _subSleepAllSessionsConfirmedLocked = std::nullopt;
         UnixFd      _suspendInhibitFd;
         Event<>     _onAllSessionsConfirmedLocked{ "OnAllSessionsConfirmedLocked" };
         std::string _greeterSessionID;
@@ -134,6 +135,7 @@ namespace JappeStudios::JappeOS::JappeOSCore::Services::SessionManager
         void LockSession(SessionInfo& session);
         void UnlockSession(SessionInfo& session, const std::string& password);
         void SetSessionConfirmedLocked(SessionInfo& session);
+        bool AllSessionsConfirmedLocked();
 
         void AuthenticateAndOpenPAMSession(const std::string& service,
                                            const std::string& username,
