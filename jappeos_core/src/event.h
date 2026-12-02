@@ -21,8 +21,6 @@
 #include <unordered_map>
 #include <cstddef>
 
-#include "../../jappeos_notification_manager/cmake-build-debug/_deps/jappeos_daemon_core-src/src/logging/logger.h"
-
 namespace JappeStudios::JappeOS::JappeOSCore
 {
     template <typename... Args>
@@ -75,6 +73,10 @@ namespace JappeStudios::JappeOS::JappeOSCore
         std::size_t _nextId = 0;
 
     private:
-        CREATE_LOGGER("Event");
+        static Logger& Log()
+        {
+            static Logger instance{"Event"};
+            return instance;
+        }
     };
 }
