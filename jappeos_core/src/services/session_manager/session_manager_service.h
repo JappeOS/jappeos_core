@@ -22,6 +22,7 @@
 #include "../service.h"
 #include "../../logger.h"
 #include "../../utils/dbus_peer.h"
+#include "../../event.h"
 
 namespace JappeStudios::JappeOS::JappeOSCore::Services::SessionManager
 {
@@ -53,6 +54,9 @@ namespace JappeStudios::JappeOS::JappeOSCore::Services::SessionManager
         ObjectPath         unitPath;
         bool               isGreeter = false;
         bool               isLocked = false;
+        bool               isConfirmedLocked = false;
+        guint              confirmLockedTask = 0;
+        uint32_t           confirmLockedTransactionId = 0;
         bool               graphicalSessionStarted = false;
         bool               starting = true;
         std::vector<std::string> startJobs;
@@ -83,15 +87,18 @@ namespace JappeStudios::JappeOS::JappeOSCore::Services::SessionManager
     private:
         Object _object;
         Interface& _iface;
+        Proxy _loginManagerProxy;
         std::map<std::string, pam_handle_t*> _activePAMHandles;
         std::map<std::string, SessionInfo>   _sessions;
         std::map<std::string, std::vector<std::unique_ptr<SignalSubscription>>> _sessionSubscriptions;
         std::unique_ptr<SignalSubscription> _subPrepareForSleep;
         UnixFd      _suspendInhibitFd;
+        Event<>     _onAllSessionsConfirmedLocked{ "OnAllSessionsConfirmedLocked" };
         std::string _greeterSessionID;
         bool        _isGreeterActive = false;
         bool        _isLiveEnvironment;
         bool        _autologinAttempted = false;
+        bool        _goingToSleep = false;
 
         // D-Bus interface
 
@@ -103,8 +110,9 @@ namespace JappeStudios::JappeOS::JappeOSCore::Services::SessionManager
         void OnGetSessionID(const Message& message) const;
         void OnLockSession(const Message& message);
         void OnUnlockSession(const Message& message);
+        void OnConfirmSessionLocked(const Message& message);
         void OnIsSessionLocked(const Message& message);
-        void EmitSessionLocked(const std::string& sessionId) const;
+        void EmitSessionLocked(const std::string& sessionId, uint32_t lockRequestId) const;
         void EmitSessionUnlocked(const std::string& sessionId) const;
         void HandlePrepareForSleep(const Message& message);
 
@@ -123,8 +131,9 @@ namespace JappeStudios::JappeOS::JappeOSCore::Services::SessionManager
                            const char* pamServiceOverride = nullptr);
         void StopSession(std::string sessionId);
         bool TryAutologinSession();
-        void LockSession(SessionInfo& session) const;
+        void LockSession(SessionInfo& session);
         void UnlockSession(SessionInfo& session, const std::string& password);
+        void SetSessionConfirmedLocked(SessionInfo& session);
 
         void AuthenticateAndOpenPAMSession(const std::string& service,
                                            const std::string& username,

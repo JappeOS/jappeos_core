@@ -31,6 +31,11 @@
       <arg name="password" type="s" direction="in"/>
     </method>
 
+    <method name="ConfirmSessionLocked">
+      <arg name="sessionId" type="s" direction="in"/>
+      <arg name="lockRequestId" type="u" direction="in"/>
+    </method>
+
     <method name="IsSessionLocked">
       <arg name="sessionId" type="s" direction="in"/>
       <arg name="locked" type="b" direction="out"/>
@@ -38,6 +43,7 @@
 
     <signal name="SessionLocked">
       <arg name="sessionId" type="s"/>
+      <arg name="lockRequestId" type="u"/>
     </signal>
 
     <signal name="SessionUnlocked">

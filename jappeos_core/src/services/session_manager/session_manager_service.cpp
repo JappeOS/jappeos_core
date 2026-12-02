@@ -45,15 +45,22 @@ namespace JappeStudios::JappeOS::JappeOSCore::Services::SessionManager
     SessionManagerService::SessionManagerService(ServiceManager* serviceManager, Connection* conn) :
                                                  Service(serviceManager, conn),
                                                  _object(*_conn, GetBaseObjectPath()),
-                                                 _iface(_object.CreateInterface(GetBaseInterface()))
+                                                 _iface(_object.CreateInterface(GetBaseInterface())),
+                                                 _loginManagerProxy(
+                                                     *_conn,
+                                                     "org.freedesktop.login1",
+                                                     ObjectPath("/org/freedesktop/login1"),
+                                                     InterfaceName("org.freedesktop.login1.Manager")
+                                                 )
     {
-        _iface.RegisterMethod("CreateSession",   [&](const auto& m) { OnCreateSession(m); });
-        _iface.RegisterMethod("StopSession",     [&](const auto& m) { OnStopSession(m); });
-        _iface.RegisterMethod("ListSessions",    [&](const auto& m) { OnListSessions(m); });
-        _iface.RegisterMethod("GetSessionID",    [&](const auto& m) { OnGetSessionID(m); });
-        _iface.RegisterMethod("LockSession",     [&](const auto& m) { OnLockSession(m); });
-        _iface.RegisterMethod("UnlockSession",   [&](const auto& m) { OnUnlockSession(m); });
-        _iface.RegisterMethod("IsSessionLocked", [&](const auto& m) { OnIsSessionLocked(m); });
+        _iface.RegisterMethod("CreateSession",        [&](const auto& m) { OnCreateSession(m); });
+        _iface.RegisterMethod("StopSession",          [&](const auto& m) { OnStopSession(m); });
+        _iface.RegisterMethod("ListSessions",         [&](const auto& m) { OnListSessions(m); });
+        _iface.RegisterMethod("GetSessionID",         [&](const auto& m) { OnGetSessionID(m); });
+        _iface.RegisterMethod("LockSession",          [&](const auto& m) { OnLockSession(m); });
+        _iface.RegisterMethod("UnlockSession",        [&](const auto& m) { OnUnlockSession(m); });
+        _iface.RegisterMethod("ConfirmSessionLocked", [&](const auto& m) { OnConfirmSessionLocked(m); });
+        _iface.RegisterMethod("IsSessionLocked",      [&](const auto& m) { OnIsSessionLocked(m); });
 
         _isLiveEnvironment = OsUtils::IsLiveOrInstallationEnvironment();
         g_idle_add(
@@ -75,10 +82,7 @@ namespace JappeStudios::JappeOS::JappeOSCore::Services::SessionManager
         );
 
         _subPrepareForSleep = std::make_unique<SignalSubscription>(
-            _conn->SubscribeSignal(
-                "org.freedesktop.login1",
-                ObjectPath("/org/freedesktop/login1"),
-                InterfaceName("org.freedesktop.login1.Manager"),
+            _loginManagerProxy.SubscribeSignal(
                 "PrepareForSleep",
                 [&](const Message& message) { HandlePrepareForSleep(message); }
             )
@@ -413,6 +417,58 @@ namespace JappeStudios::JappeOS::JappeOSCore::Services::SessionManager
         Message::CreateMethodReturn(message).Send(*_conn);
     }
 
+    void SessionManagerService::OnConfirmSessionLocked(const Message& message)
+    {
+        SharedPolicy(message);
+
+        const auto [sessionId, requestId] = message.GetArgs<std::string, uint32_t>();
+        const auto sender = message.GetSender();
+        const auto senderUid = _conn->GetUnixUser(sender);
+
+        const auto it = _sessions.find(sessionId);
+        if (it == _sessions.end())
+        {
+            throw DBusException(
+                DBUS_ERROR_INVALID_ARGS,
+                "No such session"
+            );
+        }
+
+        auto& session = it->second;
+
+        if (senderUid != session.uid)
+        {
+            throw DBusException(
+                DBUS_ERROR_ACCESS_DENIED,
+                "Session is not owned by this user"
+            );
+        }
+
+        if (!session.isLocked)
+        {
+            throw DBusException(
+                DBUS_ERROR_FAILED,
+                "Session is not locked"
+            );
+        }
+
+        if (session.confirmLockedTransactionId != requestId)
+        {
+            // This happens when the session was unlocked and locked again,
+            // inbetween a LockSession call, and a ConfirmSessionLocked call.
+            // The session can not be wrongfully marked as confirmed-locked,
+            // because late calls to ConfirmSessionLocked based on an out-of-date
+            // LockSession call will fail.
+            throw DBusException(
+                DBUS_ERROR_FAILED,
+                "Stale session locked confirmation, session already unlocked inbetween"
+            );
+        }
+
+        SetSessionConfirmedLocked(session);
+        Message::CreateMethodReturn(message).Send(*_conn);
+    }
+
     void SessionManagerService::OnIsSessionLocked(const Message& message)
     {
         SharedPolicy(message);
@@ -433,14 +489,14 @@ namespace JappeStudios::JappeOS::JappeOSCore::Services::SessionManager
         reply.Send(*_conn);
     }
 
-    void SessionManagerService::EmitSessionLocked(const std::string& sessionId) const
+    void SessionManagerService::EmitSessionLocked(const std::string& sessionId, const uint32_t lockRequestId) const
     {
         auto signal = Message::CreateSignal(
             _object.GetPath(),
             _iface.GetName(),
             "SessionLocked"
         );
-        signal.SetArgs(sessionId);
+        signal.SetArgs(sessionId, lockRequestId);
         signal.Send(*_conn);
     }
 
@@ -463,10 +519,10 @@ namespace JappeStudios::JappeOS::JappeOSCore::Services::SessionManager
 
     void SessionManagerService::PrepareForSleep(const bool goingToSleep)
     {
+        _goingToSleep = goingToSleep;
+
         if (goingToSleep)
         {
-            ScopeGuard inhibitorGuard([&] { _suspendInhibitFd = UnixFd{}; });
-
             for (auto &session: _sessions | std::views::values)
             {
                 if (session.isGreeter || session.isLocked)
@@ -484,24 +540,24 @@ namespace JappeStudios::JappeOS::JappeOSCore::Services::SessionManager
                 }
             }
 
+            const size_t sub = _onAllSessionsConfirmedLocked.Subscribe([&]
+            {
+                ScopeGuard unsubGuard([&] { _onAllSessionsConfirmedLocked.Unsubscribe(sub); });
+                if (_goingToSleep)
+                    _suspendInhibitFd = UnixFd{};
+            });
+
             return;
         }
 
-        auto fwd = Message::CreateMethodCall(
-            "org.freedesktop.login1",
-            ObjectPath("/org/freedesktop/login1"),
-            InterfaceName("org.freedesktop.login1.Manager"),
-            "Inhibit"
-        );
-
-        fwd.SetArgs(
+        auto [fd] = _loginManagerProxy.CallMethod<UnixFd>(
+            "Inhibit",
             std::string("sleep"),
             std::string("JappeOS Core"),
             std::string("Session locking"),
             std::string("delay")
         );
 
-        auto [fd] = fwd.SendWithReply(*_conn).GetArgs<UnixFd>();
         _suspendInhibitFd = std::move(fd);
     }
 
@@ -750,6 +806,7 @@ namespace JappeStudios::JappeOS::JappeOSCore::Services::SessionManager
         if (session.installerSource)
             g_source_remove(session.installerSource);
         session.installerSource = 0;
+
         const bool isLoginSession = it->first == _greeterSessionID;
 
         try
@@ -777,6 +834,11 @@ namespace JappeStudios::JappeOS::JappeOSCore::Services::SessionManager
                 sessionId,
                 e.what()
             ));
+        }
+
+        if (session.confirmLockedTask != 0) {
+            g_source_remove(session.confirmLockedTask);
+            session.confirmLockedTask = 0;
         }
 
         _sessionSubscriptions.erase(sessionId);
@@ -875,7 +937,7 @@ namespace JappeStudios::JappeOS::JappeOSCore::Services::SessionManager
         return true;
     }
 
-    void SessionManagerService::LockSession(SessionInfo& session) const
+    void SessionManagerService::LockSession(SessionInfo& session)
     {
         if (session.isLocked)
         {
@@ -893,21 +955,41 @@ namespace JappeStudios::JappeOS::JappeOSCore::Services::SessionManager
             );
         }
 
-        auto fwd = Message::CreateMethodCall(
-            "org.freedesktop.login1",
-            ObjectPath("/org/freedesktop/login1"),
-            InterfaceName("org.freedesktop.login1.Manager"),
-            "LockSession"
+        _loginManagerProxy.CallMethodNoReply(
+            "LockSession",
+            session.id
         );
-        fwd.SetArgs(session.id);
-        fwd.SendWithReplyIgnore(*_conn);
 
         session.isLocked = true;
+        session.isConfirmedLocked = false;
+
+        const auto inhibitDelayMsec = _loginManagerProxy.GetProperty<uint64_t>("InhibitDelayMaxUSec") / 1000;
+        const auto timeout = std::clamp<uint64_t>(inhibitDelayMsec - 1000, 1000, DBUS_DEFAULT_SAFE_TIMEOUT);
+
+        struct UserData { SessionManagerService* service; SessionInfo& session; };
+
+        // If the shell does not send us a confirmation of the display being locked and secured,
+        // we will need to mark it confirmed-locked anyway, after a timeout.
+        session.confirmLockedTask = g_timeout_add_full(
+            G_PRIORITY_DEFAULT,
+            timeout,
+            [](gpointer data) -> gboolean {
+                const auto* userData = static_cast<UserData*>(data);
+                Log().Warn(std::format("Session `{}`: shell did not confirm locked display in time.", userData->session.id));
+                userData->service->SetSessionConfirmedLocked(userData->session);
+                return G_SOURCE_REMOVE;
+            },
+            new UserData{ .service = this, .session = session },
+            [](gpointer data) {
+                delete static_cast<UserData*>(data);
+            }
+        );
+
         Log().Info("Locked session `" + session.id + "` for user `" + session.username + "`.");
 
         try
         {
-            EmitSessionLocked(session.id);
+            EmitSessionLocked(session.id, session.confirmLockedTransactionId++);
         }
         catch (...)
         {
@@ -939,16 +1021,18 @@ namespace JappeStudios::JappeOS::JappeOSCore::Services::SessionManager
             throw DBusException(DBUS_ERROR_ACCESS_DENIED, "Authentication failed");
         }
 
-        auto fwd = Message::CreateMethodCall(
-            "org.freedesktop.login1",
-            ObjectPath("/org/freedesktop/login1"),
-            InterfaceName("org.freedesktop.login1.Manager"),
-            "UnlockSession"
+        _loginManagerProxy.CallMethodNoReply(
+            "UnlockSession",
+            session.id
         );
-        fwd.SetArgs(session.id);
-        fwd.SendWithReplyIgnore(*_conn);
 
         session.isLocked = false;
+        session.isConfirmedLocked = false;
+        if (session.confirmLockedTask != 0) {
+            g_source_remove(session.confirmLockedTask);
+            session.confirmLockedTask = 0;
+        }
+
         Log().Info("Unlocked session `" + session.id + "` for user `" + session.username + "`.");
 
         try
@@ -958,6 +1042,42 @@ namespace JappeStudios::JappeOS::JappeOSCore::Services::SessionManager
         catch (...)
         {
             Log().Notice("EmitSessionUnlocked failed for session `" + session.id + "`.");
+        }
+    }
+
+    void SessionManagerService::SetSessionConfirmedLocked(SessionInfo& session)
+    {
+        if (!session.isLocked)
+            return;
+
+        session.isConfirmedLocked = true;
+        if (session.confirmLockedTask != 0) {
+            g_source_remove(session.confirmLockedTask);
+            session.confirmLockedTask = 0;
+        }
+
+        Log().Info(std::format("Session `{}` is confirmed to be locked by its shell.", session.id));
+
+        bool allLocked = true;
+        for (const auto &sess: _sessions | std::views::values)
+        {
+            if (sess.isGreeter || sess.isConfirmedLocked)
+                continue;
+            allLocked = false;
+            break;
+        }
+
+        if (allLocked)
+        {
+            Log().Info("All sessions are confirmed to be locked by their shell.");
+            try
+            {
+                _onAllSessionsConfirmedLocked();
+            }
+            catch (std::exception& e)
+            {
+                Log().Err(std::format("Failure while handling event _onAllSessionsConfirmedLocked: {}", e.what()));
+            }
         }
     }
 
@@ -997,6 +1117,11 @@ namespace JappeStudios::JappeOS::JappeOSCore::Services::SessionManager
         if (pid == 0)
         {
             // CHILD PROCESS (Session Leader)
+
+            // This helper never execs, so FD_CLOEXEC cannot release its inherited
+            // inhibitor. Only the parent should hold it until PrepareForSleep.
+            _suspendInhibitFd = UnixFd{};
+
             close(status_pipe[0]);   // Close read end of status pipe
             close(control_pipe[1]);  // Close write end of control pipe
 
@@ -1527,19 +1652,14 @@ namespace JappeStudios::JappeOS::JappeOSCore::Services::SessionManager
     void SessionManagerService::ActivateLogindSession(const std::string& sessionId, const std::string& seat) const
     {
         if (sessionId.empty())
-        {
             throw std::runtime_error("ActivateLogindSession called with empty sessionId");
-        }
 
-        auto msg = Message::CreateMethodCall(
-            "org.freedesktop.login1",
-            ObjectPath("/org/freedesktop/login1"),
-            InterfaceName("org.freedesktop.login1.Manager"),
-            "ActivateSessionOnSeat"
+        _loginManagerProxy.CallMethodNoReply(
+            "ActivateSessionOnSeat",
+            sessionId,
+            seat
         );
 
-        msg.SetArgs(sessionId, seat);
-        msg.SendWithReplyIgnore(*_conn);
         Log().Debug("Activated logind session: " + sessionId);
     }
 
@@ -1747,23 +1867,21 @@ namespace JappeStudios::JappeOS::JappeOSCore::Services::SessionManager
     {
         try
         {
-            auto message = Message::CreateMethodCall(
-                "org.freedesktop.login1",
-                ObjectPath("/org/freedesktop/login1"),
-                InterfaceName("org.freedesktop.login1.Manager"),
-                "GetSessionByPID");
-
             // The PAM helper is the actual logind session leader, unlike apps
             // subsequently launched under user@UID.service.
-            message.SetArgs(static_cast<uint32_t>(pid));
-            const auto reply = message.SendWithReply(*_conn);
-            outObjectPath = std::get<0>(reply.GetArgs<ObjectPath>());
+            const auto reply = _loginManagerProxy.CallMethod<ObjectPath>(
+                "GetSessionByPID",
+                static_cast<uint32_t>(pid)
+            );
+
+            outObjectPath = std::get<0>(reply);
 
             const Proxy session(
                 *_conn,
                 "org.freedesktop.login1",
                 outObjectPath,
-                InterfaceName("org.freedesktop.login1.Session"));
+                InterfaceName("org.freedesktop.login1.Session")
+            );
 
             return session.GetProperty<std::string>("Id");
         }
