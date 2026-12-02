@@ -20,6 +20,9 @@
 #include <functional>
 #include <unordered_map>
 #include <cstddef>
+#include <format>
+
+#include "logger.h"
 
 namespace JappeStudios::JappeOS::JappeOSCore
 {
