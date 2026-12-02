@@ -2,7 +2,7 @@
 pkgbase=jappeos_core
 pkgname=('jappeos_core' 'jappeos_notification_manager' 'jappeos_system_notification_agent')
 pkgver=2.9.4
-_tag=dev-v2.9.3-1
+_tag=dev-v2.9.4-1
 pkgrel=1
 arch=('x86_64')
 url="https://github.com/JappeOS/$pkgbase"
