@@ -989,7 +989,7 @@ namespace JappeStudios::JappeOS::JappeOSCore::Services::SessionManager
 
         try
         {
-            EmitSessionLocked(session.id, session.confirmLockedTransactionId++);
+            EmitSessionLocked(session.id, ++session.confirmLockedTransactionId);
         }
         catch (...)
         {
