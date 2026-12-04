@@ -864,7 +864,8 @@ namespace JappeStudios::JappeOS::JappeOSCore::Services::SessionManager
             ));
         }
 
-        if (session.confirmLockedTask != 0) {
+        if (session.confirmLockedTask != 0)
+        {
             g_source_remove(session.confirmLockedTask);
             session.confirmLockedTask = 0;
         }
@@ -1001,14 +1002,16 @@ namespace JappeStudios::JappeOS::JappeOSCore::Services::SessionManager
         session.confirmLockedTask = g_timeout_add_full(
             G_PRIORITY_DEFAULT,
             timeout,
-            [](gpointer data) -> gboolean {
+            [](gpointer data) -> gboolean
+            {
                 const auto* userData = static_cast<UserData*>(data);
                 Log().Warn(std::format("Session `{}`: shell did not confirm locked display in time.", userData->session.id));
                 userData->service->SetSessionConfirmedLocked(userData->session);
                 return G_SOURCE_REMOVE;
             },
             new UserData{ .service = this, .session = session },
-            [](gpointer data) {
+            [](gpointer data)
+            {
                 delete static_cast<UserData*>(data);
             }
         );
@@ -1064,7 +1067,8 @@ namespace JappeStudios::JappeOS::JappeOSCore::Services::SessionManager
 
         session.isLocked = false;
         session.isConfirmedLocked = false;
-        if (session.confirmLockedTask != 0) {
+        if (session.confirmLockedTask != 0)
+        {
             g_source_remove(session.confirmLockedTask);
             session.confirmLockedTask = 0;
         }
@@ -1087,7 +1091,8 @@ namespace JappeStudios::JappeOS::JappeOSCore::Services::SessionManager
             return;
 
         session.isConfirmedLocked = true;
-        if (session.confirmLockedTask != 0) {
+        if (session.confirmLockedTask != 0)
+        {
             g_source_remove(session.confirmLockedTask);
             session.confirmLockedTask = 0;
         }
