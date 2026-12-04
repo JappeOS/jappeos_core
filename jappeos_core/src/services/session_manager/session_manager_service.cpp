@@ -865,10 +865,7 @@ namespace JappeStudios::JappeOS::JappeOSCore::Services::SessionManager
         }
 
         if (session.confirmLockedTask != 0)
-        {
             g_source_remove(session.confirmLockedTask);
-            session.confirmLockedTask = 0;
-        }
 
         _sessionSubscriptions.erase(sessionId);
         _sessions.erase(sessionId);
@@ -1012,7 +1009,9 @@ namespace JappeStudios::JappeOS::JappeOSCore::Services::SessionManager
             new UserData{ .service = this, .session = session },
             [](gpointer data)
             {
-                delete static_cast<UserData*>(data);
+                const auto* userData = static_cast<UserData*>(data);
+                userData->session.confirmLockedTask = 0;
+                delete userData;
             }
         );
 
@@ -1068,10 +1067,7 @@ namespace JappeStudios::JappeOS::JappeOSCore::Services::SessionManager
         session.isLocked = false;
         session.isConfirmedLocked = false;
         if (session.confirmLockedTask != 0)
-        {
             g_source_remove(session.confirmLockedTask);
-            session.confirmLockedTask = 0;
-        }
 
         Log().Info("Unlocked session `" + session.id + "` for user `" + session.username + "`.");
 
@@ -1092,10 +1088,7 @@ namespace JappeStudios::JappeOS::JappeOSCore::Services::SessionManager
 
         session.isConfirmedLocked = true;
         if (session.confirmLockedTask != 0)
-        {
             g_source_remove(session.confirmLockedTask);
-            session.confirmLockedTask = 0;
-        }
 
         Log().Info(std::format("Session `{}` is confirmed to be locked by its shell.", session.id));
 
