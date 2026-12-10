@@ -1521,7 +1521,16 @@ namespace JappeStudios::JappeOS::JappeOSCore::Services::SessionManager
         // Only the desktop implements sd_notify. Its start job completes at READY=1.
         properties.emplace_back("Type", DBusVariant::make(std::string(isLoginSession ? "simple" : "notify")));
         if (!isLoginSession)
+        {
             properties.emplace_back("NotifyAccess", DBusVariant::make(std::string("main")));
+            // Pull in early session services alongside the desktop, without an
+            // After= dependency that would delay the desktop's initialization.
+            // The desktop retains this passive target even if startup fails
+            // before the graphical session target can be started.
+            properties.emplace_back("Wants", DBusVariant::make<std::vector<std::string>>({
+                "graphical-session-pre.target"
+            }));
+        }
 
         msg1.SetArgs(
             outServiceName,            // name
@@ -1590,7 +1599,8 @@ namespace JappeStudios::JappeOS::JappeOSCore::Services::SessionManager
     void SessionManagerService::StartGraphicalSession(SessionInfo& session)
     {
         // Targets cannot be transient. Start the installed template only after
-        // desktop readiness; it pulls in the passive graphical-session.target.
+        // desktop readiness; it pulls in graphical-session.target and XDG
+        // autostart, which is ordered after the graphical target.
         auto message = Message::CreateMethodCall(
             "org.freedesktop.systemd1",
             ObjectPath("/org/freedesktop/systemd1"),

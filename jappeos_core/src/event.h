@@ -32,6 +32,12 @@ namespace JappeStudios::JappeOS::JappeOSCore
     public:
         explicit Event(std::string name = "") : _name(name.empty() ? "EventHandler" : std::move(name)) {}
 
+        Event(const Event&) = delete;
+        Event& operator=(const Event&) = delete;
+
+        Event(Event&&) noexcept = default;
+        Event& operator=(Event&&) noexcept = delete;
+
         using Handler = std::function<void(Args...)>;
 
         std::size_t Subscribe(Handler handler)

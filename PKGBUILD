@@ -1,7 +1,7 @@
 # Maintainer: Jappe02 <Jappe00001@gmail.com>
 pkgbase=jappeos_core
 pkgname=('jappeos_core' 'jappeos_notification_manager' 'jappeos_system_notification_agent')
-pkgver=2.9.5
+pkgver=2.9.6
 _tag=dev-v2.9.5-1
 pkgrel=1
 arch=('x86_64')
@@ -25,6 +25,7 @@ backup=(
   'etc/pam.d/jappeos-greeter'
   'etc/pam.d/jappeos-login'
   'etc/pam.d/jappeos-login-nopassword'
+  'etc/pam.d/jappeos-unlock'
 )
 source=("$pkgbase-$pkgver.tar.gz::$url/archive/refs/tags/$_tag.tar.gz")
 sha256sums=('SKIP')
@@ -51,7 +52,7 @@ build() {
   cmake -S jappeos_system_notification_agent -B jappeos_system_notification_agent/build -G Ninja \
         -DCMAKE_BUILD_TYPE=Release \
         -DCMAKE_INSTALL_PREFIX=/usr
-    cmake --build jappeos_system_notification_agent/build
+  cmake --build jappeos_system_notification_agent/build
 }
 
 package_jappeos_core() {
