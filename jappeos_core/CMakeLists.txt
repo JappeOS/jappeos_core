@@ -71,6 +71,7 @@ set(JAPPEOS_SYSTEM_SOURCES
         src/services/network_manager/network_connection_def.h
         src/services/session_manager/session_manager_service.cpp
         src/services/session_manager/session_manager_service.h
+        src/services/session_manager/user_manager_watch.h
         src/services/locale/locale_service.cpp
         src/services/locale/locale_service.h
         src/services/installer/installer_service.cpp

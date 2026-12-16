@@ -127,7 +127,6 @@ namespace JappeStudios::JappeOS::JappeOSCore::Services::SessionManager
         for (auto& [id, session] : _sessions)
             if (session.installerSource)
                 g_source_remove(session.installerSource);
-        _sessionSubscriptions.clear();
         _sessions.clear();
         _greeterSessionID = {};
         _isGreeterActive = false;
@@ -768,7 +767,6 @@ namespace JappeStudios::JappeOS::JappeOSCore::Services::SessionManager
                 Log().Warn(e.what());
             }
 
-            _sessionSubscriptions.erase(sessionId);
             _sessions.erase(sessionId);
         });
 
@@ -867,7 +865,6 @@ namespace JappeStudios::JappeOS::JappeOSCore::Services::SessionManager
         if (session.confirmLockedTask != 0)
             g_source_remove(session.confirmLockedTask);
 
-        _sessionSubscriptions.erase(sessionId);
         _sessions.erase(sessionId);
 
         // TODO: Switch to other session or greeter when logged out, if there are no sessions, just create a login session
@@ -1314,36 +1311,105 @@ namespace JappeStudios::JappeOS::JappeOSCore::Services::SessionManager
         // pam_systemd starts user@UID.service before pam_open_session returns.
         // Use the manager's authenticated private peer socket: a user's session
         // bus need not accept connections from root.
-        session.manager = std::make_shared<Utils::DBusPeer>(
-            "unix:path=/run/user/" + std::to_string(session.uid) + "/systemd/private");
+        session.manager = std::make_shared<UserManagerWatch>(
+            "unix:path=/run/user/" + std::to_string(session.uid) + "/systemd/private",
+            [this, sessionId]
+            {
+                _sessions.at(sessionId).privilegedClientProcesses.clear();
+                Log().Warn("User manager disconnected, reconnecting for session " + sessionId);
+            },
+            [this, sessionId] { RestoreUserManager(sessionId); },
+            [this, sessionId](const std::exception& error)
+            {
+                const auto it = _sessions.find(sessionId);
+                if (it == _sessions.end())
+                    return;
 
-        auto& connection = session.manager->GetConnection();
-        auto& subscriptions = _sessionSubscriptions[sessionId];
+                it->second.privilegedClientProcesses.clear();
+                Log().Warn("Retrying user manager connection for session " + sessionId + ": " + error.what());
+            }
+        );
 
-        subscriptions.push_back(std::make_unique<SignalSubscription>(connection.SubscribeSignal(
+        WatchManagerJobs(sessionId);
+    }
+
+    void SessionManagerService::WatchManagerJobs(const std::string& sessionId)
+    {
+        // systemd subscribes private peer connections automatically.
+        auto& manager = *_sessions.at(sessionId).manager;
+        manager.Watch(manager.GetConnection().SubscribeSignal(
             "org.freedesktop.systemd1",
             ObjectPath("/org/freedesktop/systemd1"),
             InterfaceName("org.freedesktop.systemd1.Manager"),
             "JobRemoved",
             [this, sessionId](const Message& message) { HandleSessionJobRemoved(sessionId, message); }
-        )));
+        ));
+    }
 
-        subscriptions.push_back(std::make_unique<SignalSubscription>(connection.SubscribeSignal(
-            "org.freedesktop.DBus.Local",
-            ObjectPath("/org/freedesktop/DBus/Local"),
-            InterfaceName("org.freedesktop.DBus.Local"),
-            "Disconnected",
-            [this, sessionId](const Message&)
+    void SessionManagerService::RestoreUserManager(const std::string& sessionId)
+    {
+        auto& session = _sessions.at(sessionId);
+        WatchManagerJobs(sessionId);
+        try
+        {
+            // Resolve the existing unit again. Never replay StartTransientUnit.
+            SubscribeToSessionSignals(sessionId, session.scopeName);
+            if (!_sessions.contains(sessionId))
+                return;
+
+            Log().Info("Restored user manager monitoring for session " + sessionId);
+            if (!session.starting)
+                return;
+
+            // JobRemoved may have been lost during re-exec. Retain pending jobs
+            // and verify the units of completed jobs before advancing startup.
+            const Proxy manager(
+                session.manager->GetConnection(),
+                "org.freedesktop.systemd1",
+                ObjectPath("/org/freedesktop/systemd1"),
+                InterfaceName("org.freedesktop.systemd1.Manager")
+            );
+
+            using Job = std::tuple<uint32_t, std::string, std::string, std::string, ObjectPath, ObjectPath>;
+            const auto [jobs] = manager.CallMethod<std::vector<Job>>("ListJobs");
+            for (auto it = session.startJobs.begin(); it != session.startJobs.end();)
             {
-                if (!_sessions.contains(sessionId))
-                    return;
-                Log().Err("User manager disconnected for session " + sessionId);
-                StopSession(sessionId);
-            }
-        )));
+                if (std::ranges::any_of(
+                    jobs, [&](const Job& job)
+                        { return std::get<4>(job).ToString() == it->first && std::get<1>(job) == it->second; }))
+                {
+                    ++it;
+                    continue;
+                }
 
-        // NOTE: systemd subscribes private peer connections automatically. Subscribe
-        // is required only when using the manager through a message bus.
+                const auto [path] = manager.CallMethod<ObjectPath>("GetUnit", it->second);
+                const Proxy unit(
+                    session.manager->GetConnection(),
+                    "org.freedesktop.systemd1",
+                    path,
+                    InterfaceName("org.freedesktop.systemd1.Unit")
+                );
+
+                if (unit.GetProperty<std::string>("ActiveState") != "active")
+                {
+                    Log().Err("Session startup unit no longer active: " + it->second);
+                    StopSession(sessionId);
+                    return;
+                }
+
+                it = session.startJobs.erase(it);
+            }
+
+            FinishSessionStartup(session);
+        }
+        catch (const DBusException& error)
+        {
+            if (error.GetCode() != "org.freedesktop.systemd1.NoSuchUnit")
+                throw;
+
+            Log().Warn("Session unit disappeared during user manager restart: " + sessionId);
+            StopSession(sessionId);
+        }
     }
 
     void SessionManagerService::RefreshSessionState(const std::string& sessionId)
@@ -1390,8 +1456,8 @@ namespace JappeStudios::JappeOS::JappeOSCore::Services::SessionManager
             return;
 
         auto& session = it->second;
-        const auto job = std::ranges::find(session.startJobs, path.ToString());
-        if (job == session.startJobs.end())
+        const auto job = session.startJobs.find(path.ToString());
+        if (job == session.startJobs.end() || job->second != unit)
             return;
 
         session.startJobs.erase(job);
@@ -1403,6 +1469,12 @@ namespace JappeStudios::JappeOS::JappeOSCore::Services::SessionManager
             return;
         }
 
+        FinishSessionStartup(session);
+    }
+
+    void SessionManagerService::FinishSessionStartup(SessionInfo& session)
+    {
+        const auto sessionId = session.id;
         if (session.startJobs.empty())
         {
             if (!session.isGreeter && !session.graphicalSessionStarted)
@@ -1432,19 +1504,20 @@ namespace JappeStudios::JappeOS::JappeOSCore::Services::SessionManager
             "org.freedesktop.systemd1",
             ObjectPath("/org/freedesktop/systemd1"),
             InterfaceName("org.freedesktop.systemd1.Manager"),
-            "GetUnit");
+            "GetUnit"
+        );
 
         message.SetArgs(unitName);
         const auto reply = message.SendWithReply(connection);
 
         session.unitPath = std::get<0>(reply.GetArgs<ObjectPath>());
-        _sessionSubscriptions[sessionId].push_back(std::make_unique<SignalSubscription>(connection.SubscribeSignal(
+        session.manager->Watch(connection.SubscribeSignal(
             "org.freedesktop.systemd1",
             session.unitPath,
             InterfaceName("org.freedesktop.DBus.Properties"),
             "PropertiesChanged",
             [this, sessionId](const Message&) { RefreshSessionState(sessionId); }
-        )));
+        ));
 
         RefreshSessionState(sessionId);
     }
@@ -1467,8 +1540,8 @@ namespace JappeStudios::JappeOS::JappeOSCore::Services::SessionManager
             std::vector<std::string>,
             bool>> execStart{};
 
-        const std::string serviceName = "session@" + sessionId + ".service";
-        outServiceName = serviceName;
+        const std::string sessionServiceName = "session@" + sessionId + ".service";
+        outServiceName = sessionServiceName;
 
         const std::string runtimeDir = "/run/user/" + std::to_string(pwd->pw_uid);
         const std::string envRuntimeDir = "XDG_RUNTIME_DIR=" + runtimeDir;
@@ -1540,7 +1613,10 @@ namespace JappeStudios::JappeOS::JappeOSCore::Services::SessionManager
         );
 
         const auto reply1 = msg1.SendWithReply(_sessions.at(sessionId).manager->GetConnection());
-        _sessions.at(sessionId).startJobs.push_back(std::get<0>(reply1.GetArgs<ObjectPath>()).ToString());
+        _sessions.at(sessionId).startJobs.emplace(
+            std::get<0>(reply1.GetArgs<ObjectPath>()).ToString(),
+            sessionServiceName
+        );
         properties.clear();
         execStart.clear();
 
@@ -1564,13 +1640,13 @@ namespace JappeStudios::JappeOS::JappeOSCore::Services::SessionManager
             "XDG_VTNR=" + std::to_string(_sessions.at(sessionId).vtNumber),
         }));
         properties.emplace_back("PartOf", DBusVariant::make<std::vector<std::string>>({
-            serviceName
+            sessionServiceName
         }));
         properties.emplace_back("After", DBusVariant::make<std::vector<std::string>>({
-            serviceName
+            sessionServiceName
         }));
         properties.emplace_back("Requires", DBusVariant::make<std::vector<std::string>>({
-            serviceName
+            sessionServiceName
         }));
         properties.emplace_back("Restart",     DBusVariant::make<std::string>("on-failure"));
         properties.emplace_back("RestartUSec", DBusVariant::make<uint64_t>(1500000)); // 1s 500ms
@@ -1585,15 +1661,19 @@ namespace JappeStudios::JappeOS::JappeOSCore::Services::SessionManager
         properties.emplace_back("ExecStart", DBusVariant::make(execStart));
         properties.emplace_back("Type",      DBusVariant::make(std::string("simple")));
 
+        const std::string sessionDaemonServiceName = "session-daemon@" + sessionId + ".service";
         msg2.SetArgs(
-            "session-daemon@" + sessionId + ".service", // name
+            sessionDaemonServiceName, // name
             std::string("replace"),                     // mode
             properties,                                 // properties
             std::vector<std::tuple<std::string, std::vector<std::tuple<std::string, DBusVariant>>>>{} // aux units
         );
 
         const auto reply2 = msg2.SendWithReply(_sessions.at(sessionId).manager->GetConnection());
-        _sessions.at(sessionId).startJobs.push_back(std::get<0>(reply2.GetArgs<ObjectPath>()).ToString());
+        _sessions.at(sessionId).startJobs.emplace(
+            std::get<0>(reply2.GetArgs<ObjectPath>()).ToString(),
+            sessionDaemonServiceName
+        );
     }
 
     void SessionManagerService::StartGraphicalSession(SessionInfo& session)
@@ -1601,17 +1681,18 @@ namespace JappeStudios::JappeOS::JappeOSCore::Services::SessionManager
         // Targets cannot be transient. Start the installed template only after
         // desktop readiness; it pulls in graphical-session.target and XDG
         // autostart, which is ordered after the graphical target.
+        const std::string targetName = "jappeos-session@" + session.id + ".target";
         auto message = Message::CreateMethodCall(
             "org.freedesktop.systemd1",
             ObjectPath("/org/freedesktop/systemd1"),
             InterfaceName("org.freedesktop.systemd1.Manager"),
             "StartUnit"
         );
-        message.SetArgs("jappeos-session@" + session.id + ".target", std::string("replace"));
+        message.SetArgs(targetName, std::string("replace"));
 
         const auto reply = message.SendWithReply(session.manager->GetConnection());
         session.graphicalSessionStarted = true;
-        session.startJobs.push_back(std::get<0>(reply.GetArgs<ObjectPath>()).ToString());
+        session.startJobs.emplace(std::get<0>(reply.GetArgs<ObjectPath>()).ToString(), targetName);
     }
 
     void SessionManagerService::StopGraphicalSession(SessionInfo& session)
@@ -1848,6 +1929,9 @@ namespace JappeStudios::JappeOS::JappeOSCore::Services::SessionManager
                         return G_SOURCE_REMOVE;
 
                     auto& session = sessionIt->second;
+                    if (session.manager->IsReconnecting())
+                        return G_SOURCE_CONTINUE;
+
                     session.installerSource = 0;
                     if (session.activeState != "active" || session.installerStarted)
                         return G_SOURCE_REMOVE;

@@ -84,6 +84,7 @@ namespace JappeStudios::JappeOS::JappeOSCore::Utils
         gboolean Dispatch(GSource* source, GSourceFunc, gpointer)
         {
             auto* peer = reinterpret_cast<PeerSource*>(source);
+
             // A session-ending callback may destroy its DBusPeer and this source.
             const auto connection = *peer->connection;
             const bool connected = connection->ReadWrite(0);
@@ -93,7 +94,11 @@ namespace JappeStudios::JappeOS::JappeOSCore::Utils
                 if (!message) break;
                 connection->HandleMessage(*message);
             }
-            return connected ? G_SOURCE_CONTINUE : G_SOURCE_REMOVE;
+
+            // Disconnected is queued after earlier signals. Keep draining in
+            // bounded batches even if the transport has already closed.
+            return connected || dbus_connection_get_dispatch_status(connection->GetRawConnection())
+                == DBUS_DISPATCH_DATA_REMAINS;
         }
 
         void Finalize(GSource* source)

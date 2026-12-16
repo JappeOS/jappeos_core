@@ -17,6 +17,7 @@
  */
 
 #include "utils/dbus_peer.h"
+#include "services/session_manager/user_manager_watch.h"
 #include <systemd/sd-bus.h>
 #include <systemd/sd-event.h>
 #include <sys/socket.h>
@@ -168,11 +169,12 @@ private:
     }
 };
 
-static void CallBurst(Utils::DBusPeer& peer)
+template<typename Peer>
+static void CallBurst(Peer& peer)
 {
     auto message = Message::CreateMethodCall("org.jappeos.Test", ObjectPath("/test"),
                                              InterfaceName("org.jappeos.Test"), "Burst");
-    const auto reply = message.SendWithReply(peer.GetConnection(), 2000);
+    const Message reply = message.SendWithReply(peer.GetConnection(), 2000);
     Require(std::get<0>(reply.GetArgs<std::string>()) == "ok", "unexpected peer reply");
     Require(std::string(dbus_message_get_destination(message.GetRawMessage())) == "org.jappeos.Test",
             "peer send mutated the original call destination");
@@ -311,9 +313,58 @@ int main()
                 "org.freedesktop.DBus.Local", ObjectPath("/org/freedesktop/DBus/Local"),
                 InterfaceName("org.freedesktop.DBus.Local"), "Disconnected",
                 [&](const Message&) { disconnected = true; });
-            CallBurst(peer);
+            // Leave more than a full dispatch batch ahead of Disconnected.
+            for (int i = 0; i < 40; ++i) CallBurst(peer);
             manager.reset();
             PumpUntil([&] { return disconnected; });
+        }
+        {
+            // Replace the private socket behind a stable address, with time for
+            // a failed attempt between the old and new manager.
+            using Services::SessionManager::UserManagerWatch;
+            char directory[] = "/tmp/jappeos-reexec-test-XXXXXX";
+            Require(mkdtemp(directory), "mkdtemp failed");
+            const auto path = std::string(directory) + "/private";
+            auto manager = std::make_unique<FakeManager>();
+            const auto linkManager = [&]
+            {
+                const auto socket = manager->address.substr(std::string("unix:path=").size());
+                Require(symlink(socket.c_str(), path.c_str()) == 0, "symlink failed");
+            };
+            linkManager();
+            unsigned lost = 0, failures = 0, restored = 0, signals = 0;
+            std::shared_ptr<UserManagerWatch> watch;
+            const auto subscribe = [&]
+            {
+                watch->Watch(watch->GetConnection().SubscribeSignal(
+                    "org.jappeos.Test", ObjectPath("/test"), InterfaceName("org.jappeos.Test"), "Changed",
+                    [&](const Message&) { ++signals; }));
+            };
+            watch = std::make_shared<UserManagerWatch>("unix:path=" + path,
+                [&] { ++lost; }, [&] { subscribe(); ++restored; },
+                [&](const std::exception&) { ++failures; });
+            subscribe();
+            CallBurst(*watch);
+            PumpUntil([&] { return signals == 2; });
+            manager.reset();
+            unlink(path.c_str());
+            PumpUntil([&] { return failures > 0; });
+            Require(lost == 1 && restored == 0, "disconnect did not enter retry");
+            manager = std::make_unique<FakeManager>();
+            linkManager();
+            PumpUntil([&] { return restored == 1; });
+            Require(manager->applicationCalls == 0, "reconnection replayed an application call");
+            CallBurst(*watch);
+            PumpUntil([&] { return signals == 4; });
+            manager.reset();
+            PumpUntil([&] { return lost == 2; });
+            watch.reset();
+            const auto before = failures;
+            const auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(350);
+            PumpUntil([&] { return std::chrono::steady_clock::now() >= until; });
+            Require(failures == before, "retry continued after logout");
+            unlink(path.c_str());
+            rmdir(directory);
         }
         {
             FakeManager manager(false);

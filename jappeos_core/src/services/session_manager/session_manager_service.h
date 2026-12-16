@@ -17,16 +17,16 @@
  */
 
 #pragma once
+
 #include <security/pam_appl.h>
 
 #include "../service.h"
 #include "../../logger.h"
-#include "../../utils/dbus_peer.h"
+#include "user_manager_watch.h"
 #include "../../event.h"
 
 namespace JappeStudios::JappeOS::JappeOSCore::Services::SessionManager
 {
-    // TODO: Track session main process for crashes
     // TODO(Jun 30 26): Test wrong-password cases again.
 
     struct PamConversationCtx
@@ -50,7 +50,7 @@ namespace JappeStudios::JappeOS::JappeOSCore::Services::SessionManager
         bool               installerLaunchScheduled = false;
         bool               installerStarted = false;
         guint              installerSource = 0;
-        std::shared_ptr<Utils::DBusPeer> manager;
+        std::shared_ptr<UserManagerWatch> manager;
         ObjectPath         unitPath;
         bool               isGreeter = false;
         bool               isLocked = false;
@@ -59,7 +59,7 @@ namespace JappeStudios::JappeOS::JappeOSCore::Services::SessionManager
         uint32_t           confirmLockedTransactionId = 0;
         bool               graphicalSessionStarted = false;
         bool               starting = true;
-        std::vector<std::string> startJobs;
+        std::map<std::string, std::string> startJobs; // job path -> unit name
     };
 
     class SessionManagerService : public Service
@@ -90,7 +90,6 @@ namespace JappeStudios::JappeOS::JappeOSCore::Services::SessionManager
         Proxy _loginManagerProxy;
         std::map<std::string, pam_handle_t*> _activePAMHandles;
         std::map<std::string, SessionInfo>   _sessions;
-        std::map<std::string, std::vector<std::unique_ptr<SignalSubscription>>> _sessionSubscriptions;
         std::unique_ptr<SignalSubscription> _subPrepareForSleep;
         std::optional<size_t> _subSleepAllSessionsConfirmedLocked = std::nullopt;
         UnixFd      _suspendInhibitFd;
@@ -148,6 +147,9 @@ namespace JappeStudios::JappeOS::JappeOSCore::Services::SessionManager
                               const std::string& username,
                               const std::string& password);
         void ConnectUserManager(const std::string& sessionId);
+        void WatchManagerJobs(const std::string& sessionId);
+        void RestoreUserManager(const std::string& sessionId);
+        void FinishSessionStartup(SessionInfo& session);
         void RefreshSessionState(const std::string& sessionId);
         void HandleSessionJobRemoved(const std::string& sessionId, const Message& message);
         void SubscribeToSessionSignals(const std::string& sessionId, const std::string& unitName);
