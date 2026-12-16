@@ -47,9 +47,6 @@ namespace JappeStudios::JappeOS::JappeOSCore::Services::SessionManager
         std::vector<pid_t> privilegedClientProcesses;
         std::string        activeState;
         std::string        result;
-        bool               installerLaunchScheduled = false;
-        bool               installerStarted = false;
-        guint              installerSource = 0;
         std::shared_ptr<UserManagerWatch> manager;
         ObjectPath         unitPath;
         bool               isGreeter = false;
@@ -74,7 +71,6 @@ namespace JappeStudios::JappeOS::JappeOSCore::Services::SessionManager
 
     public:
         static constexpr auto JOS_CORE_SESSION_BINARY      = "/usr/lib/jappeos_core/jappeos_session";
-        static constexpr auto JOS_INSTALLER_BINARY         = "/opt/jappeos_installer/jappeos_installer";
         static constexpr auto JOS_DESKTOP_BINARY           = "/usr/bin/jappeos_desktop";
         static constexpr auto JOS_GREETER_BINARY           = "/usr/bin/jappeos_greeter";
         static constexpr auto PAM_SERVICE_GREETER          = "jappeos-greeter";
@@ -160,13 +156,11 @@ namespace JappeStudios::JappeOS::JappeOSCore::Services::SessionManager
                                        std::string& outServiceName);
         void StartGraphicalSession(SessionInfo& session);
         void StopGraphicalSession(SessionInfo& session);
-        void StartInstallerForSession(const SessionInfo& session) const; // <-- TODO: In the future, start from installer service, by listening to session service
         void ActivateLogindSession(const std::string& sessionId, const std::string& seat) const;
         void TerminateUserSessionProcesses(const std::string& sessionId);
         void TerminatePAMForSession(SessionInfo& session) const;
 
         void HandleSessionMainPIDChanged(const std::string& sessionId, pid_t newPID);
-        void HandleSessionActiveStateChanged(const std::string& sessionId, const std::string& activeState);
         void EvaluateSessionState(const SessionInfo& session);
 
         [[nodiscard]] bool IsGreeter(uid_t callerUid) const;

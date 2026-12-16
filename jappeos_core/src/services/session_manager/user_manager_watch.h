@@ -47,8 +47,6 @@ namespace JappeStudios::JappeOS::JappeOSCore::Services::SessionManager
                 g_source_remove(_retry);
         }
 
-        bool IsReconnecting() const { return !_peer; }
-
         Connection& GetConnection() const
         {
             if (!_peer)

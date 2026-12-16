@@ -32,7 +32,6 @@
 #include <sys/stat.h>
 
 #include "../account_manager/account_manager_service.h"
-#include "../installer/installer_service.h"
 #include "../../utils/dbus_utils.h"
 #include "../../utils/os_utils.h"
 #include "../../utils/scope_guard.h"
@@ -124,9 +123,6 @@ namespace JappeStudios::JappeOS::JappeOSCore::Services::SessionManager
         }
 
         _activePAMHandles.clear();
-        for (auto& [id, session] : _sessions)
-            if (session.installerSource)
-                g_source_remove(session.installerSource);
         _sessions.clear();
         _greeterSessionID = {};
         _isGreeterActive = false;
@@ -829,10 +825,6 @@ namespace JappeStudios::JappeOS::JappeOSCore::Services::SessionManager
 
         auto& session = it->second;
         const auto username = session.username;
-        if (session.installerSource)
-            g_source_remove(session.installerSource);
-        session.installerSource = 0;
-
         const bool isLoginSession = it->first == _greeterSessionID;
 
         try
@@ -1443,7 +1435,9 @@ namespace JappeStudios::JappeOS::JappeOSCore::Services::SessionManager
         session.result = result;
 
         HandleSessionMainPIDChanged(sessionId, mainPid);
-        HandleSessionActiveStateChanged(sessionId, state);
+        Log().Debug("Active state: " + state);
+        session.activeState = state;
+        EvaluateSessionState(session);
     }
 
     void SessionManagerService::HandleSessionJobRemoved(const std::string& sessionId, const Message& message)
@@ -1716,68 +1710,6 @@ namespace JappeStudios::JappeOS::JappeOSCore::Services::SessionManager
         session.graphicalSessionStarted = false;
     }
 
-    void SessionManagerService::StartInstallerForSession(const SessionInfo& session) const
-    {
-        const auto pwd = getpwnam(session.username.c_str());
-        if (!pwd)
-        {
-            throw std::runtime_error(std::string("Failed to get user: ") + session.username);
-        }
-
-        std::vector<std::tuple<std::string, DBusVariant>> properties{};
-        std::vector<std::tuple<
-            std::string,
-            std::vector<std::string>,
-            bool>> execStart{};
-
-        const std::string runtimeDir = "/run/user/" + std::to_string(pwd->pw_uid);
-
-        properties.emplace_back("Description", DBusVariant::make<std::string>("JappeOS Installer"));
-        properties.emplace_back("Slice",       DBusVariant::make<std::string>("session.slice"));
-        properties.emplace_back("PartOf",      DBusVariant::make<std::vector<std::string>>({
-            session.scopeName
-        }));
-        properties.emplace_back("After",       DBusVariant::make<std::vector<std::string>>({
-            session.scopeName
-        }));
-        properties.emplace_back("Environment", DBusVariant::make<std::vector<std::string>>({
-            "XDG_RUNTIME_DIR=" + runtimeDir,
-            std::format("DBUS_SESSION_BUS_ADDRESS=unix:path={}/bus", runtimeDir),
-            "XDG_SEAT=" + session.seat,
-            "XDG_SESSION_CLASS=user",
-            "XDG_SESSION_ID=" + session.id,
-            "XDG_VTNR=" + std::to_string(session.vtNumber),
-            "XDG_SESSION_TYPE=wayland",
-            "XDG_CURRENT_DESKTOP=" + std::string(JOS_DESKTOP_NAME),
-            "WAYLAND_DISPLAY=wayland-0",
-        }));
-
-        execStart.push_back(std::make_tuple(
-            std::string(JOS_INSTALLER_BINARY),
-            std::vector<std::string>{JOS_INSTALLER_BINARY},
-            false
-        ));
-        properties.emplace_back("ExecStart", DBusVariant::make(execStart));
-        properties.emplace_back("Type",      DBusVariant::make(std::string("simple")));
-
-        auto msg = Message::CreateMethodCall(
-            "org.freedesktop.systemd1",
-            ObjectPath("/org/freedesktop/systemd1"),
-            InterfaceName("org.freedesktop.systemd1.Manager"),
-            "StartTransientUnit"
-        );
-
-        msg.SetArgs(
-            "jappeos-installer@" + session.id + ".service",
-            std::string("replace"),
-            properties,
-            std::vector<std::tuple<std::string, std::vector<std::tuple<std::string, DBusVariant>>>>{}
-        );
-
-        msg.SendWithReplyIgnore(session.manager->GetConnection());
-        Log().Info(std::format("Started installer for live session `{}`.", session.id));
-    }
-
     void SessionManagerService::ActivateLogindSession(const std::string& sessionId, const std::string& seat) const
     {
         if (sessionId.empty())
@@ -1811,8 +1743,7 @@ namespace JappeStudios::JappeOS::JappeOSCore::Services::SessionManager
 
         // Explicitly stop all units, including a partially completed startup.
         // Keep trying if one unit never existed or has already been collected.
-        for (const auto& name : {"jappeos-installer@" + sessionId + ".service",
-                                 "session-daemon@" + sessionId + ".service", it->second.scopeName})
+        for (const auto& name : {"session-daemon@" + sessionId + ".service", it->second.scopeName})
         {
             try
             {
@@ -1889,75 +1820,6 @@ namespace JappeStudios::JappeOS::JappeOSCore::Services::SessionManager
         if (newPID > 0 && stat(("/proc/" + std::to_string(newPID)).c_str(), &status) == 0
             && status.st_uid == it->second.uid)
             vec.push_back(newPID);
-    }
-
-    void SessionManagerService::HandleSessionActiveStateChanged(const std::string& sessionId, const std::string& activeState)
-    {
-        const auto it = _sessions.find(sessionId);
-        if (it == _sessions.end())
-            return;
-
-        Log().Debug("Active state: " + activeState);
-        it->second.activeState = activeState;
-
-        if (!it->second.starting && _isLiveEnvironment
-            && activeState == "active"
-            && it->second.username == JOS_LIVE_USER_NAME
-            && !it->second.installerLaunchScheduled
-            && !it->second.installerStarted)
-        {
-            it->second.installerLaunchScheduled = true;
-
-            struct InstallerLaunchData
-            {
-                SessionManagerService* self;
-                std::string sessionId;
-            };
-
-            auto* data = new InstallerLaunchData{this, sessionId};
-            it->second.installerSource = g_timeout_add_full(
-                G_PRIORITY_DEFAULT,
-                5000,
-                [](gpointer userData) -> gboolean
-                {
-                    const auto* data = static_cast<InstallerLaunchData*>(userData);
-                    if (!data || !data->self)
-                        return G_SOURCE_REMOVE;
-
-                    const auto sessionIt = data->self->_sessions.find(data->sessionId);
-                    if (sessionIt == data->self->_sessions.end())
-                        return G_SOURCE_REMOVE;
-
-                    auto& session = sessionIt->second;
-                    if (session.manager->IsReconnecting())
-                        return G_SOURCE_CONTINUE;
-
-                    session.installerSource = 0;
-                    if (session.activeState != "active" || session.installerStarted)
-                        return G_SOURCE_REMOVE;
-
-                    session.installerStarted = true;
-                    try
-                    {
-                        data->self->StartInstallerForSession(session);
-                    }
-                    catch (const std::exception& e)
-                    {
-                        Log().Err(std::format(
-                            "Failed to start installer for session `{}`: {}",
-                            data->sessionId,
-                            e.what()
-                        ));
-                    }
-
-                    return G_SOURCE_REMOVE;
-                },
-                data,
-                [](gpointer value) { delete static_cast<InstallerLaunchData*>(value); }
-            );
-        }
-
-        EvaluateSessionState(it->second);
     }
 
     void SessionManagerService::EvaluateSessionState(const SessionInfo& session)
