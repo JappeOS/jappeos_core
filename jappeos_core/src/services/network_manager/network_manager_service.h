@@ -62,7 +62,7 @@ namespace JappeStudios::JappeOS::JappeOSCore::Services::NetworkManager
         {
             uint64_t   requestId;
             ObjectPath devicePath;
-            std::string ssid;
+            bool       saveOnSuccess;
         };
 
         Object     _object;
@@ -108,8 +108,8 @@ namespace JappeStudios::JappeOS::JappeOSCore::Services::NetworkManager
         void TrackPendingWifiConnectRequest(NMActiveConnection* ac,
                                             uint64_t requestId,
                                             const ObjectPath& devicePath,
-                                            const std::string& ssid);
-        void ResolvePendingWifiConnectRequest(NMActiveConnection* ac);
+                                            bool saveOnSuccess);
+        void ResolvePendingWifiConnectRequest(NMActiveConnection* ac, bool removed = false);
         void FailPendingWifiConnectRequestsForDevice(const ObjectPath& devicePath,
                                                      const std::string& reasonCode,
                                                      const std::string& reasonMessage);

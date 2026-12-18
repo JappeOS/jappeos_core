@@ -202,7 +202,7 @@ namespace JappeStudios::JappeOS::JappeOSCore::Services::NetworkManager
             NetworkManagerService* self;
             uint64_t requestId;
             ObjectPath devicePath;
-            std::string ssid;
+            bool saveOnSuccess;
         };
     }
 
@@ -324,19 +324,11 @@ namespace JappeStudios::JappeOS::JappeOSCore::Services::NetworkManager
                 if (SsidToString(nm_access_point_get_ssid(ap)) != ssid)
                     continue;
 
-                if (requestedSecurity.empty())
-                {
-                    selectedAp = ap;
-                    break;
-                }
+                if (!requestedSecurity.empty() && AccessPointSecurityToString(ap) != requestedSecurity)
+                    continue;
 
-                const auto apSecurity =
-                    NormalizeSecurity(AccessPointSecurityToString(ap));
-                if (apSecurity == requestedSecurity)
-                {
+                if (!selectedAp || nm_access_point_get_strength(ap) > nm_access_point_get_strength(selectedAp))
                     selectedAp = ap;
-                    break;
-                }
             }
         }
 
@@ -356,87 +348,97 @@ namespace JappeStudios::JappeOS::JappeOSCore::Services::NetworkManager
             throw DBusException(DBUS_ERROR_FAILED, "Selected access point has no valid object path");
         const std::string apPath = apPathRaw;
 
-        if (const auto* available = nm_device_get_available_connections(nmDev))
+        // A supplied password must take precedence over a stale saved secret.
+        NMConnection* saved = nullptr;
+        guint64 latest = 0;
+        const auto* available = nm_device_get_available_connections(nmDev);
+        if (secret.empty() && available)
         {
             for (guint i = 0; i < available->len; ++i)
             {
-                auto* candidate = static_cast<NMConnection*>(
-                    g_ptr_array_index(const_cast<GPtrArray*>(available), i)
-                );
-                if (!candidate)
+                auto* candidate = NM_CONNECTION(available->pdata[i]);
+                if (NM_IS_REMOTE_CONNECTION(candidate) &&
+                    (nm_remote_connection_get_flags(NM_REMOTE_CONNECTION(candidate)) &
+                     NM_SETTINGS_CONNECTION_FLAG_VOLATILE))
                     continue;
 
-                auto* wireless = nm_connection_get_setting_wireless(candidate);
-                if (!wireless)
+                if (!nm_access_point_connection_valid(selectedAp, candidate))
                     continue;
 
-                if (SsidToString(nm_setting_wireless_get_ssid(wireless)) != ssid)
-                    continue;
-
-                nm_client_activate_connection_async(
-                    _nmClient,
-                    candidate,
-                    nmDev,
-                    apPath.c_str(),
-                    nullptr,
-                    +[](GObject* sourceObject, GAsyncResult* result, gpointer userData)
-                    {
-                        auto ctx = std::unique_ptr<WifiConnectAsyncContext>(
-                            static_cast<WifiConnectAsyncContext*>(userData)
-                        );
-
-                        GError* error = nullptr;
-                        auto* ac = nm_client_activate_connection_finish(
-                            NM_CLIENT(sourceObject),
-                            result,
-                            &error
-                        );
-
-                        if (!ac)
-                        {
-                            const std::string errorMessage =
-                                error && error->message
-                                    ? error->message
-                                    : "Activation request was rejected";
-
-                            if (error)
-                                g_error_free(error);
-
-                            ctx->self->EmitWifiConnectResult(
-                                ctx->devicePath,
-                                ctx->requestId,
-                                false,
-                                "activationStartFailed",
-                                errorMessage
-                            );
-                            return;
-                        }
-
-                        ctx->self->TrackPendingWifiConnectRequest(
-                            ac,
-                            ctx->requestId,
-                            ctx->devicePath,
-                            ctx->ssid
-                        );
-                    },
-                    new WifiConnectAsyncContext{
-                        this,
-                        requestId,
-                        dev._path,
-                        ssid
-                    }
+                const auto timestamp = nm_setting_connection_get_timestamp(
+                    nm_connection_get_setting_connection(candidate)
                 );
 
-                auto reply = Message::CreateMethodReturn(message);
-                reply.SetArgs(requestId);
-                reply.Send(*_conn);
+                if (!saved || timestamp > latest)
+                {
+                    saved = candidate;
+                    latest = timestamp;
+                }
+            }
+        }
+
+        auto finished = +[](GObject* source, GAsyncResult* result, gpointer data)
+        {
+            auto ctx = std::unique_ptr<WifiConnectAsyncContext>(
+                static_cast<WifiConnectAsyncContext*>(data)
+            );
+
+            g_autoptr(GError) error = nullptr;
+            auto* client = NM_CLIENT(source);
+            g_autoptr(NMActiveConnection) ac = ctx->saveOnSuccess
+                ? nm_client_add_and_activate_connection2_finish(client, result, nullptr, &error)
+                : nm_client_activate_connection_finish(client, result, &error);
+
+            if (!ac)
+            {
+                ctx->self->EmitWifiConnectResult(
+                    ctx->devicePath,
+                    ctx->requestId,
+                    false,
+                    "activationStartFailed",
+                    error ? error->message : "Activation request was rejected"
+                );
                 return;
             }
+
+            ctx->self->TrackPendingWifiConnectRequest(
+                ac, ctx->requestId, ctx->devicePath, ctx->saveOnSuccess
+            );
+        };
+
+        auto reply = Message::CreateMethodReturn(message);
+        reply.SetArgs(requestId);
+        if (saved)
+        {
+            nm_client_activate_connection_async(
+                _nmClient,
+                saved,
+                nmDev,
+                apPath.c_str(),
+                nullptr,
+                finished,
+                new WifiConnectAsyncContext{this, requestId, dev._path, false}
+            );
+            reply.Send(*_conn);
+            return;
         }
 
         const std::string effectiveSecurity = requestedSecurity.empty()
             ? NormalizeSecurity(AccessPointSecurityToString(selectedAp))
             : requestedSecurity;
+
+        if (secret.empty() && effectiveSecurity != "open" && effectiveSecurity != "owe")
+        {
+            reply.Send(*_conn);
+            EmitWifiConnectResult(
+                dev._path,
+                requestId,
+                false,
+                "noSecrets",
+                "Password required"
+            );
+            return;
+        }
 
         auto* connection = NM_CONNECTION(nm_simple_connection_new());
 
@@ -455,16 +457,14 @@ namespace JappeStudios::JappeOS::JappeOSCore::Services::NetworkManager
         nm_connection_add_setting(connection, NM_SETTING(settingConnection));
 
         auto* settingWireless = NM_SETTING_WIRELESS(nm_setting_wireless_new());
-        GBytes* ssidBytes = g_bytes_new(ssid.data(), ssid.size());
         g_object_set(
             settingWireless,
             NM_SETTING_WIRELESS_SSID,
-            ssidBytes,
+            nm_access_point_get_ssid(selectedAp),
             NM_SETTING_WIRELESS_MODE,
             "infrastructure",
             nullptr
         );
-        g_bytes_unref(ssidBytes);
 
         std::string securityError;
         if (!ConfigureWifiSecurity(
@@ -480,64 +480,22 @@ namespace JappeStudios::JappeOS::JappeOSCore::Services::NetworkManager
         }
         nm_connection_add_setting(connection, NM_SETTING(settingWireless));
 
-        nm_client_add_and_activate_connection_async(
+        // NetworkManager removes volatile profiles on deactivation, including
+        // failed authentication. Only promote the exact profile that activated.
+        GVariantBuilder options;
+        g_variant_builder_init(&options, G_VARIANT_TYPE_VARDICT);
+        g_variant_builder_add(&options, "{sv}", "persist", g_variant_new_string("volatile"));
+        nm_client_add_and_activate_connection2(
             _nmClient,
             connection,
             nmDev,
             apPath.c_str(),
+            g_variant_builder_end(&options),
             nullptr,
-            +[](GObject* sourceObject, GAsyncResult* result, gpointer userData)
-            {
-                auto ctx = std::unique_ptr<WifiConnectAsyncContext>(
-                    static_cast<WifiConnectAsyncContext*>(userData)
-                );
-
-                GError* error = nullptr;
-                auto* ac = nm_client_add_and_activate_connection_finish(
-                    NM_CLIENT(sourceObject),
-                    result,
-                    &error
-                );
-
-                if (!ac)
-                {
-                    const std::string errorMessage =
-                        error && error->message
-                            ? error->message
-                            : "Add-and-activate request was rejected";
-
-                    if (error)
-                        g_error_free(error);
-
-                    ctx->self->EmitWifiConnectResult(
-                        ctx->devicePath,
-                        ctx->requestId,
-                        false,
-                        "activationStartFailed",
-                        errorMessage
-                    );
-                    return;
-                }
-
-                ctx->self->TrackPendingWifiConnectRequest(
-                    ac,
-                    ctx->requestId,
-                    ctx->devicePath,
-                    ctx->ssid
-                );
-            },
-            new WifiConnectAsyncContext{
-                this,
-                requestId,
-                dev._path,
-                ssid
-            }
+            finished,
+            new WifiConnectAsyncContext{this, requestId, dev._path, true}
         );
-
         g_object_unref(connection);
-
-        auto reply = Message::CreateMethodReturn(message);
-        reply.SetArgs(requestId);
         reply.Send(*_conn);
     }
 
@@ -899,6 +857,17 @@ namespace JappeStudios::JappeOS::JappeOSCore::Services::NetworkManager
 
         g_signal_connect(
             _nmClient,
+            "active-connection-removed",
+            G_CALLBACK(+[](NMClient*, NMActiveConnection* ac, NetworkManagerService* self)
+            {
+                // Removal can race the final state notification.
+                self->ResolvePendingWifiConnectRequest(ac, true);
+            }),
+            this
+        );
+
+        g_signal_connect(
+            _nmClient,
             "device-added",
             G_CALLBACK(+[] (NMClient* client, NMDevice* device, NetworkManagerService* self)
             {
@@ -1111,6 +1080,8 @@ namespace JappeStudios::JappeOS::JappeOSCore::Services::NetworkManager
         const auto newState = DeviceStateToString(nm_device_get_state(nmDev));
 
         dev->SetState(newState);
+        if (NM_IS_DEVICE_WIFI(nmDev))
+            OnWifiDeviceActiveAccessPointChanged(NM_DEVICE_WIFI(nmDev));
     }
 
     void NetworkManagerService::OnDeviceManagedChanged(NMDevice* nmDev)
@@ -1373,7 +1344,7 @@ namespace JappeStudios::JappeOS::JappeOSCore::Services::NetworkManager
     void NetworkManagerService::TrackPendingWifiConnectRequest(NMActiveConnection* ac,
                                                                const uint64_t requestId,
                                                                const ObjectPath& devicePath,
-                                                               const std::string& ssid)
+                                                               const bool saveOnSuccess)
     {
         const char* activePath = nm_object_get_path(NM_OBJECT(ac));
         if (!activePath || activePath[0] == '\0')
@@ -1391,14 +1362,14 @@ namespace JappeStudios::JappeOS::JappeOSCore::Services::NetworkManager
         _pendingWifiConnectRequests[activePath] = PendingWifiConnectRequest{
             requestId,
             devicePath,
-            ssid
+            saveOnSuccess
         };
 
         SubscribeToActiveConnectionSignals(ac);
         ResolvePendingWifiConnectRequest(ac);
     }
 
-    void NetworkManagerService::ResolvePendingWifiConnectRequest(NMActiveConnection* ac)
+    void NetworkManagerService::ResolvePendingWifiConnectRequest(NMActiveConnection* ac, bool removed)
     {
         const char* activePath = nm_object_get_path(NM_OBJECT(ac));
         if (!activePath || activePath[0] == '\0')
@@ -1410,8 +1381,27 @@ namespace JappeStudios::JappeOS::JappeOSCore::Services::NetworkManager
 
         const auto state = nm_active_connection_get_state(ac);
 
-        if (state == NM_ACTIVE_CONNECTION_STATE_ACTIVATED)
+        if (!removed && state == NM_ACTIVE_CONNECTION_STATE_ACTIVATED)
         {
+            if (it->second.saveOnSuccess)
+            {
+                auto* profile = nm_active_connection_get_connection(ac);
+                if (profile)
+                {
+                    nm_remote_connection_save_async(
+                        profile,
+                        nullptr,
+                        +[](GObject* source, GAsyncResult* result, gpointer)
+                        {
+                            g_autoptr(GError) error = nullptr;
+                            if (!nm_remote_connection_save_finish(NM_REMOTE_CONNECTION(source), result, &error))
+                                g_warning("Could not save activated Wi-Fi profile: %s", error->message);
+                        },
+                        nullptr
+                    );
+                }
+            }
+
             EmitWifiConnectResult(
                 it->second.devicePath,
                 it->second.requestId,
@@ -1419,11 +1409,12 @@ namespace JappeStudios::JappeOS::JappeOSCore::Services::NetworkManager
                 "activated",
                 ""
             );
+
             _pendingWifiConnectRequests.erase(it);
             return;
         }
 
-        if (state == NM_ACTIVE_CONNECTION_STATE_DEACTIVATED || state == NM_ACTIVE_CONNECTION_STATE_UNKNOWN)
+        if (removed || state == NM_ACTIVE_CONNECTION_STATE_DEACTIVATED)
         {
             const auto reasonCode = ActiveConnectionStateReasonToString(
                 nm_active_connection_get_state_reason(ac)
@@ -1436,6 +1427,7 @@ namespace JappeStudios::JappeOS::JappeOSCore::Services::NetworkManager
                 reasonCode,
                 "Connection activation failed"
             );
+            
             _pendingWifiConnectRequests.erase(it);
         }
     }
@@ -1684,6 +1676,7 @@ namespace JappeStudios::JappeOS::JappeOSCore::Services::NetworkManager
                     static_cast<int>(nm_access_point_get_frequency(ap))
                 );
                 apObj._connected.Set(
+                    nm_device_get_state(NM_DEVICE(nmDev)) == NM_DEVICE_STATE_ACTIVATED &&
                     activeApPath && strcmp(activeApPath, nmApPath) == 0
                 );
 
@@ -1743,7 +1736,12 @@ namespace JappeStudios::JappeOS::JappeOSCore::Services::NetworkManager
             case NM_DEVICE_STATE_ACTIVATED:    return NETWORK_DEVICE_STATE_CONNECTED;
             case NM_DEVICE_STATE_PREPARE:
             case NM_DEVICE_STATE_CONFIG:
-            case NM_DEVICE_STATE_NEED_AUTH:    return NETWORK_DEVICE_STATE_CONNECTING;
+            case NM_DEVICE_STATE_NEED_AUTH:
+            case NM_DEVICE_STATE_IP_CONFIG:
+            case NM_DEVICE_STATE_IP_CHECK:
+            case NM_DEVICE_STATE_SECONDARIES:  return NETWORK_DEVICE_STATE_CONNECTING;
+            case NM_DEVICE_STATE_DEACTIVATING:
+            case NM_DEVICE_STATE_FAILED:
             case NM_DEVICE_STATE_DISCONNECTED: return NETWORK_DEVICE_STATE_DISCONNECTED;
             case NM_DEVICE_STATE_UNAVAILABLE:
             default:                           return NETWORK_DEVICE_STATE_UNAVAILABLE;
