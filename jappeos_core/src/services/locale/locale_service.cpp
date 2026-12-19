@@ -18,12 +18,10 @@
 
 #include "locale_service.h"
 
-#include <filesystem>
-#include <algorithm>
+#include <fstream>
+#include <sstream>
 #include <unicode/locid.h>
 #include "../../utils/dbus_utils.h"
-
-namespace fs = std::filesystem;
 
 namespace JappeStudios::JappeOS::JappeOSCore::Services::Locale
 {
@@ -56,6 +54,32 @@ namespace JappeStudios::JappeOS::JappeOSCore::Services::Locale
         _iface.RegisterMethod("SetTimezone", [&](const auto& m) { OnSetTimezone(m); });
 
         DiscoverLocales();
+
+        try
+        {
+            const std::vector<std::string> fallbacks { "en_US.UTF-8", "C.UTF-8" };
+            const auto currLocale = GetLocale();
+            if (!ListLocales().contains(currLocale))
+            {
+                Log().Notice("Current locale `" + currLocale + "` was not found. Applying fallback locale.");
+                for (const auto& locale : fallbacks)
+                {
+                    try { SetLocale(locale); break; }
+                    catch (const std::exception& e)
+                        { Log().Warn("Failed to apply fallback locale " + locale + ": " + e.what()); }
+                    catch (...)
+                        { Log().Warn("Failed to apply fallback locale " + locale + "."); }
+                }
+            }
+        }
+        catch (const std::exception& e)
+        {
+            Log().Err("Failed to check initial locale validity: " + std::string(e.what()));
+        }
+        catch (...)
+        {
+            Log().Err("Failed to check initial locale validity.");
+        }
 
         _subLocaleChanged = std::make_unique<SignalSubscription>(
             _proxyLocale1.SubscribePropertyChanged<std::vector<std::string>>(
@@ -172,46 +196,25 @@ namespace JappeStudios::JappeOS::JappeOSCore::Services::Locale
 
     void LocaleService::DiscoverLocales()
     {
+        constexpr auto path = "/usr/share/i18n/SUPPORTED";
+        std::ifstream catalog(path);
+        if (!catalog)
+            throw std::runtime_error(std::string("Cannot open locale catalog ") + path);
+
         std::map<std::string, std::string> discovered;
-
-        FILE* pipe = popen("locale -a", "r");
-        if (!pipe)
-            throw std::runtime_error("Failed to open pipe for 'locale -a': " + std::string(strerror(errno)));
-
-        char buffer[256];
-
-        while (fgets(buffer, sizeof(buffer), pipe))
+        std::string line;
+        while (std::getline(catalog, line))
         {
-            std::string locale(buffer);
-
-            while (!locale.empty() &&
-                   (locale.back() == '\n' || locale.back() == '\r'))
-            {
-                locale.pop_back();
-            }
-
-            if (locale.empty())
-                continue;
-
-            try
-            {
-                discovered[locale] = GetLocaleDisplayName(locale);
-            }
-            catch (const std::exception&)
-            {
-                // Skip malformed/unsupported locales without aborting the whole discovery
-                continue;
-            }
+            std::istringstream entry(line);
+            std::string locale, charset;
+            if (entry >> locale >> charset && locale.front() != '#' && charset == "UTF-8")
+                discovered.emplace(locale, GetLocaleDisplayName(locale));
         }
 
-        if (ferror(pipe))
-        {
-            pclose(pipe);
-            throw std::runtime_error("Error reading from 'locale -a' pipe: " + std::string(strerror(errno)));
-        }
+        if (catalog.bad() || discovered.empty())
+            throw std::runtime_error(std::string("Cannot read UTF-8 locales from ") + path);
 
-        pclose(pipe);
-        _locales = std::move(discovered);  // Only commit on full success
+        _locales = std::move(discovered);
     }
 
     std::string LocaleService::GetLocaleDisplayName(const std::string& locale)
