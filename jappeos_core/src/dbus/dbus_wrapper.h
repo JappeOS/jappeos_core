@@ -17,6 +17,7 @@
  */
 
 #pragma once
+#include <algorithm>
 #include <any>
 #include <cstddef>
 #include <cstdint>
@@ -2589,20 +2590,23 @@ namespace JappeStudios::JappeOS::JappeOSCore
         /**
          * @brief Subscribes to the properties changed signal on the remote object.
          * @param property Property name
-         * @param handler Handler function
+         * @param handler Receives the new value when supplied by the sender.
+         * @param onInvalidated Called when the sender requests a re-read without supplying a value.
          * @return Signal subscription (unsubscribes when destroyed)
          */
         template<typename T>
         [[nodiscard]] SignalSubscription SubscribePropertyChanged(
             std::string property,
-            std::function<void(const T&)> handler) const
+            std::function<void(const T&)> handler,
+            std::function<void()> onInvalidated = {}) const
         {
             using U = std::decay_t<T>;
 
             const std::string ifaceName = _iface.ToString();
             const std::string propertyName = std::move(property);
 
-            const SignalHandler newHandler = [ifaceName, propertyName, handler = std::move(handler)](const Message& msg)
+            const SignalHandler newHandler = [ifaceName, propertyName, handler = std::move(handler),
+                                             onInvalidated = std::move(onInvalidated)](const Message& msg)
             {
                 const auto args = msg.GetArgs<
                     std::string,
@@ -2614,10 +2618,15 @@ namespace JappeStudios::JappeOS::JappeOSCore
 
                 const auto& map = std::get<1>(args);
                 const auto it = map.find(propertyName);
-                if (it == map.end())
+                if (it != map.end())
+                {
+                    handler(it->second.get<U>());
                     return;
+                }
 
-                handler(it->second.get<U>());
+                const auto& invalidated = std::get<2>(args);
+                if (onInvalidated && std::find(invalidated.begin(), invalidated.end(), propertyName) != invalidated.end())
+                    onInvalidated();
             };
 
             return _conn.SubscribeSignal(

@@ -90,21 +90,29 @@ namespace JappeStudios::JappeOS::JappeOSCore::Utils
                                         const std::string& property,
                                         const T& value)
         {
+            std::map<std::string, DBusVariant> changed;
+            changed.emplace(property, DBusVariant::make(value));
+            EmitPropertiesChanged(conn, iface, changed, {});
+        }
+
+        static void EmitPropertyInvalidated(const Connection& conn, const Interface& iface,
+                                            const std::string& property)
+        {
+            EmitPropertiesChanged(conn, iface, {}, {property});
+        }
+
+    private:
+        static void EmitPropertiesChanged(const Connection& conn,
+                                          const Interface& iface,
+                                          const std::map<std::string, DBusVariant>& changed,
+                                          const std::vector<std::string>& invalidated)
+        {
             auto sig = Message::CreateSignal(
                 iface.GetObject().GetPath(),
-                InterfaceName("org.freedesktop.DBus.Properties"),
+                InterfaceName(DBUS_INTERFACE_PROPERTIES),
                 "PropertiesChanged"
             );
-
-            std::map<std::string, DBusVariant> props;
-            props.try_emplace(property, DBusVariant::make(value));
-
-            sig.SetArgs(
-                iface.GetName().ToString(),
-                props,
-                std::vector<std::string>{}
-            );
-
+            sig.SetArgs(iface.GetName().ToString(), changed, invalidated);
             sig.Send(conn);
         }
     };
