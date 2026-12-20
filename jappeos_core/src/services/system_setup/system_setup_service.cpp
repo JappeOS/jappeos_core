@@ -105,8 +105,17 @@ namespace JappeStudios::JappeOS::JappeOSCore::Services::SystemSetup
                 Log().Err("Failed to set timezone during initial setup: " + std::string(ex.what()));
             }
 
-            // TODO: Keyboard layout
-            Log().Notice("Skipping keyboard layout during initial setup.");
+            try
+            {
+                const auto layout = reader.ReadKeyboardLayout();
+                const auto variant = reader.ReadKeyboardLayoutVariant();
+                if (!layout.empty() && !(layout == "U" && variant == "U"))
+                    localeService->SetKeyboardLayout(layout, variant);
+            }
+            catch (const std::exception& ex)
+            {
+                Log().Err("Failed to set keyboard during initial setup: " + std::string(ex.what()));
+            }
 
             try
             {
