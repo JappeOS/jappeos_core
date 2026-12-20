@@ -23,14 +23,18 @@
 
 namespace JappeStudios::JappeOS::JappeOSCore::Services::Locale
 {
-#define JOSLC_PROP_LOCALE   "Locale"
-#define JOSLC_PROP_TIMEZONE "Timezone"
+#define JOSLC_PROP_LOCALE                  "Locale"
+#define JOSLC_PROP_TIMEZONE                "Timezone"
+#define JOSLC_PROP_KEYBOARD_LAYOUT         "KeyboardLayout"
+#define JOSLC_PROP_KEYBOARD_LAYOUT_VARIANT "KeyboardLayoutVariant"
 
     class LocaleService : public Service
     {
     public:
         Event<const std::string&> OnLocaleChanged;
         Event<const std::string&> OnTimezoneChanged;
+        Event<const std::string&> OnKeyboardLayoutChanged;
+        Event<const std::string&> OnKeyboardLayoutVariantChanged;
 
         explicit LocaleService(ServiceManager* serviceManager, Connection* conn);
         ~LocaleService() override;
@@ -40,27 +44,44 @@ namespace JappeStudios::JappeOS::JappeOSCore::Services::Locale
         std::vector<std::string> ListTimezones() const;
         std::string GetLocale();
         std::string GetTimezone() const;
+        std::string GetKeyboardLayout() const;
+        std::string GetKeyboardLayoutVariant() const;
         void SetLocale(const std::string& locale) const;
         void SetTimezone(const std::string& timezone, bool interactive = false) const;
+        void SetKeyboardLayout(const std::string& layout, const std::string& variant, bool interactive = false) const;
 
     private:
+        using Labels = std::map<std::string, std::string>;
+
         Object     _object;
         Interface& _iface;
         Proxy      _proxyLocale1;
         Proxy      _proxyTimedate1;
         std::unique_ptr<SignalSubscription> _subLocaleChanged;
         std::unique_ptr<SignalSubscription> _subTimezoneChanged;
+        std::unique_ptr<SignalSubscription> _subKeyboardLayoutChanged;
+        std::unique_ptr<SignalSubscription> _subKeyboardLayoutVariantChanged;
 
         std::map<std::string, std::string> _locales;
         std::string _currentLocale;
+
+        std::map<std::string, std::tuple<std::string, Labels>> _keyboardLayouts;
 
         void OnGetLocales(const Message& message) const;
         void OnSetLocale(const Message& message) const;
         void OnGetTimezones(const Message& message) const;
         void OnSetTimezone(const Message& message) const;
+        void OnGetKeyboardLayoutInfo(const Message& message) const;
+        void OnGetKeyboardLayouts(const Message& message) const;
+        void OnGetKeyboardLayoutVariants(const Message& message) const;
+        void OnSetKeyboardLayout(const Message& message) const;
+
         void EmitLocaleChanged(const std::string& locale) const;
         void EmitTimezoneChanged(const std::string& timezone) const;
+        void EmitKeyboardLayoutChanged(const std::string& layout) const;
+        void EmitKeyboardLayoutVariantChanged(const std::string& variant) const;
 
+        void RegisterKeyboardLayouts();
         void DiscoverLocales();
 
     private:

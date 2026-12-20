@@ -16,6 +16,7 @@ pkg_check_modules(PULSE_GLIB REQUIRED libpulse-mainloop-glib)
 pkg_check_modules(UDEV REQUIRED libudev)
 pkg_check_modules(PARTED REQUIRED libparted)
 pkg_check_modules(ICU_74 REQUIRED icu-uc icu-i18n)
+pkg_check_modules(XKBREGISTRY REQUIRED xkbregistry)
 
 include(FetchContent)
 FetchContent_Declare(
@@ -143,6 +144,7 @@ function(jappeos_configure_target target_name)
             ${UDEV_INCLUDE_DIRS}
             ${PARTED_INCLUDE_DIRS}
             ${ICU_74_INCLUDE_DIRS}
+            ${XKBREGISTRY_INCLUDE_DIRS}
     )
 
     target_compile_options(${target_name} PRIVATE
@@ -168,6 +170,7 @@ function(jappeos_configure_target target_name)
             ${UDEV_CFLAGS_OTHER}
             ${PARTED_CFLAGS_OTHER}
             ${ICU_74_CFLAGS_OTHER}
+            ${XKBREGISTRY_CFLAGS_OTHER}
     )
 
     target_link_options(${target_name} PRIVATE
@@ -185,6 +188,7 @@ function(jappeos_configure_target target_name)
             ${UDEV_LIBRARIES}
             ${PARTED_LIBRARIES}
             ${ICU_74_LIBRARIES}
+            ${XKBREGISTRY_LIBRARIES}
             nlohmann_json::nlohmann_json
     )
 

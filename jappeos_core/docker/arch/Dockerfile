@@ -9,6 +9,7 @@ RUN pacman-key --init \
         icu \
         libpipewire \
         libpulse \
+        libxkbcommon \
         networkmanager \
         ninja \
         pam \

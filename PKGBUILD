@@ -1,7 +1,7 @@
 # Maintainer: Jappe02 <Jappe00001@gmail.com>
 pkgbase=jappeos_core
 pkgname=('jappeos_core' 'jappeos_notification_manager' 'jappeos_system_notification_agent')
-pkgver=2.9.10
+pkgver=2.10.0
 _tag=dev-v2.9.10-1
 pkgrel=1
 arch=('x86_64')
@@ -19,6 +19,7 @@ makedepends=(
   'libpipewire'
   'libpulse'
   'parted'
+  'libxkbcommon'
   'icu'
 )
 backup=(
@@ -68,6 +69,8 @@ package_jappeos_core() {
     'libpipewire'
     'libpulse'
     'parted'
+    'libxkbcommon'
+    'xkeyboard-config'
     'icu'
   )
 

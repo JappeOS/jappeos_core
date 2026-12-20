@@ -18,6 +18,7 @@
 
 #include "locale_service.h"
 
+#include <xkbcommon/xkbregistry.h>
 #include <fstream>
 #include <sstream>
 #include <unicode/locid.h>
@@ -48,11 +49,24 @@ namespace JappeStudios::JappeOS::JappeOSCore::Services::Locale
             JOSLC_PROP_TIMEZONE, [&]{ return GetTimezone(); }
         );
 
+        _iface.RegisterProperty<std::string>(
+            JOSLC_PROP_KEYBOARD_LAYOUT, [&]{ return GetKeyboardLayout(); }
+        );
+
+        _iface.RegisterProperty<std::string>(
+            JOSLC_PROP_KEYBOARD_LAYOUT_VARIANT, [&]{ return GetKeyboardLayoutVariant(); }
+        );
+
         _iface.RegisterMethod("GetLocales", [&](const auto& m) { OnGetLocales(m); });
         _iface.RegisterMethod("SetLocale", [&](const auto& m) { OnSetLocale(m); });
         _iface.RegisterMethod("GetTimezones", [&](const auto& m) { OnGetTimezones(m); });
         _iface.RegisterMethod("SetTimezone", [&](const auto& m) { OnSetTimezone(m); });
+        _iface.RegisterMethod("GetKeyboardLayoutInfo", [&](const auto& m) { OnGetKeyboardLayoutInfo(m); });
+        _iface.RegisterMethod("GetKeyboardLayouts", [&](const auto& m) { OnGetKeyboardLayouts(m); });
+        _iface.RegisterMethod("GetKeyboardLayoutVariants", [&](const auto& m) { OnGetKeyboardLayoutVariants(m); });
+        _iface.RegisterMethod("SetKeyboardLayout", [&](const auto& m) { OnSetKeyboardLayout(m); });
 
+        RegisterKeyboardLayouts();
         DiscoverLocales();
 
         try
@@ -89,6 +103,10 @@ namespace JappeStudios::JappeOS::JappeOSCore::Services::Locale
                     const auto locale = ReadFreedesktopLocale(val);
                     _currentLocale = locale;
                     EmitLocaleChanged(locale);
+                },
+                [this] {
+                    _currentLocale.clear();
+                    Utils::DBusUtils::EmitPropertyInvalidated(*_conn, _iface, JOSLC_PROP_LOCALE);
                 }
             )
         );
@@ -96,7 +114,24 @@ namespace JappeStudios::JappeOS::JappeOSCore::Services::Locale
         _subTimezoneChanged = std::make_unique<SignalSubscription>(
             _proxyTimedate1.SubscribePropertyChanged<std::string>(
                 "Timezone",
-                [&](const std::string& val) { EmitTimezoneChanged(val); }
+                [&](const std::string& val) { EmitTimezoneChanged(val); },
+                [this] { Utils::DBusUtils::EmitPropertyInvalidated(*_conn, _iface, JOSLC_PROP_TIMEZONE); }
+            )
+        );
+
+        _subKeyboardLayoutChanged = std::make_unique<SignalSubscription>(
+            _proxyLocale1.SubscribePropertyChanged<std::string>(
+                "X11Layout",
+                [&](const std::string& val) { EmitKeyboardLayoutChanged(val); },
+                [this] { Utils::DBusUtils::EmitPropertyInvalidated(*_conn, _iface, JOSLC_PROP_KEYBOARD_LAYOUT); }
+            )
+        );
+
+        _subKeyboardLayoutVariantChanged = std::make_unique<SignalSubscription>(
+            _proxyLocale1.SubscribePropertyChanged<std::string>(
+                "X11Variant",
+                [&](const std::string& val) { EmitKeyboardLayoutVariantChanged(val); },
+                [this] { Utils::DBusUtils::EmitPropertyInvalidated(*_conn, _iface, JOSLC_PROP_KEYBOARD_LAYOUT_VARIANT); }
             )
         );
     }
@@ -127,6 +162,16 @@ namespace JappeStudios::JappeOS::JappeOSCore::Services::Locale
         return timezone;
     }
 
+    std::string LocaleService::GetKeyboardLayout() const
+    {
+        return _proxyLocale1.GetProperty<std::string>("X11Layout");
+    }
+
+    std::string LocaleService::GetKeyboardLayoutVariant() const
+    {
+        return _proxyLocale1.GetProperty<std::string>("X11Variant");
+    }
+
     void LocaleService::SetLocale(const std::string& locale) const
     {
         const std::vector<std::string> localeSettings{
@@ -139,6 +184,20 @@ namespace JappeStudios::JappeOS::JappeOSCore::Services::Locale
     void LocaleService::SetTimezone(const std::string& timezone, const bool interactive) const
     {
         _proxyTimedate1.CallMethodNoReply("SetTimezone", timezone, interactive);
+    }
+
+    void LocaleService::SetKeyboardLayout(
+        const std::string& layout,
+        const std::string& variant,
+        const bool interactive) const
+    {
+        const auto it = _keyboardLayouts.find(layout);
+        if (it == _keyboardLayouts.end() || !std::get<1>(it->second).contains(variant))
+            throw DBusException(DBUS_ERROR_INVALID_ARGS, "Unknown keyboard layout or variant");
+
+        const auto model = _proxyLocale1.GetProperty<std::string>("X11Model");
+        const auto options = _proxyLocale1.GetProperty<std::string>("X11Options");
+        _proxyLocale1.CallMethodNoReply("SetX11Keyboard", layout, model, variant, options, true, interactive);
     }
 
     void LocaleService::OnGetLocales(const Message& message) const
@@ -168,6 +227,51 @@ namespace JappeStudios::JappeOS::JappeOSCore::Services::Locale
         SetTimezone(timezone, interactive);
     }
 
+    void LocaleService::OnGetKeyboardLayoutInfo(const Message& message) const
+    {
+        auto reply = Message::CreateMethodReturn(message);
+        reply.SetArgs(_keyboardLayouts);
+        reply.Send(*_conn);
+    }
+
+    void LocaleService::OnGetKeyboardLayouts(const Message& message) const
+    {
+        Labels labels;
+        for (const auto& [id, info] : _keyboardLayouts)
+            labels.emplace(id, std::get<0>(info));
+
+        auto reply = Message::CreateMethodReturn(message);
+        reply.SetArgs(labels);
+        reply.Send(*_conn);
+    }
+
+    void LocaleService::OnGetKeyboardLayoutVariants(const Message& message) const
+    {
+        const auto [layout] = message.GetArgs<std::string>();
+        const auto it = _keyboardLayouts.find(layout);
+
+        if (it == _keyboardLayouts.end())
+            throw DBusException(DBUS_ERROR_INVALID_ARGS, "Unknown keyboard layout");
+
+        std::vector<std::string> ids;
+        for (const auto& [id, label] : std::get<1>(it->second))
+            ids.push_back(id);
+
+        auto reply = Message::CreateMethodReturn(message);
+        reply.SetArgs(ids);
+        reply.Send(*_conn);
+    }
+
+    void LocaleService::OnSetKeyboardLayout(const Message& message) const
+    {
+        if (_conn->GetUnixUser(message.GetSender()) != 0)
+            throw DBusException(DBUS_ERROR_ACCESS_DENIED, "Changing the system keyboard requires root");
+
+        const auto [layout, variant, interactive] = message.GetArgs<std::string, std::string, bool>();
+        SetKeyboardLayout(layout, variant, interactive);
+        Message::CreateMethodReturn(message).Send(*_conn);
+    }
+
     void LocaleService::EmitLocaleChanged(const std::string& locale) const
     {
         try
@@ -192,6 +296,61 @@ namespace JappeStudios::JappeOS::JappeOSCore::Services::Locale
             Log().Err("OnTimezoneChanged event handler failed with an error: " + std::string(e.what()));
         }
         Utils::DBusUtils::EmitPropertyChanged(*_conn, _iface, JOSLC_PROP_TIMEZONE, timezone);
+    }
+
+    void LocaleService::EmitKeyboardLayoutChanged(const std::string& layout) const
+    {
+        try
+        {
+            OnKeyboardLayoutChanged(layout);
+        }
+        catch (const std::exception& e)
+        {
+            Log().Err("OnKeyboardLayoutChanged event handler failed with an error: " + std::string(e.what()));
+        }
+        Utils::DBusUtils::EmitPropertyChanged(*_conn, _iface, JOSLC_PROP_KEYBOARD_LAYOUT, layout);
+    }
+
+    void LocaleService::EmitKeyboardLayoutVariantChanged(const std::string& variant) const
+    {
+        try
+        {
+            OnKeyboardLayoutVariantChanged(variant);
+        }
+        catch (const std::exception& e)
+        {
+            Log().Err("OnKeyboardLayoutVariantChanged event handler failed with an error: " + std::string(e.what()));
+        }
+        Utils::DBusUtils::EmitPropertyChanged(*_conn, _iface, JOSLC_PROP_KEYBOARD_LAYOUT_VARIANT, variant);
+    }
+
+    void LocaleService::RegisterKeyboardLayouts()
+    {
+        std::unique_ptr<rxkb_context, decltype(&rxkb_context_unref)> registry(
+            rxkb_context_new(RXKB_CONTEXT_NO_FLAGS),
+            rxkb_context_unref);
+
+        if (!registry || !rxkb_context_parse_default_ruleset(registry.get()))
+            throw std::runtime_error("Cannot load XKB layout registry");
+
+        for (auto* entry = rxkb_layout_first(registry.get()); entry; entry = rxkb_layout_next(entry))
+        {
+            const auto* id = rxkb_layout_get_name(entry);
+            const auto* variant = rxkb_layout_get_variant(entry);
+            const auto* description = rxkb_layout_get_description(entry);
+            auto& [name, variants] = _keyboardLayouts[id];
+
+            if (variant)
+            {
+                variants.emplace(variant, description ? description : variant);
+            }
+            else
+            {
+                name = description ? description : id;
+                variants.emplace("", "Default");
+            }
+        }
+
     }
 
     void LocaleService::DiscoverLocales()
