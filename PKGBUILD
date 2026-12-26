@@ -1,7 +1,12 @@
 # Maintainer: Jappe02 <Jappe00001@gmail.com>
 pkgbase=jappeos_core
-pkgname=('jappeos_core' 'jappeos_notification_manager' 'jappeos_system_notification_agent')
-pkgver=2.10.0
+pkgname=(
+  'jappeos_core'
+  'jappeos_notification_manager'
+  'jappeos_system_notification_agent'
+  'jappeos_authentication_agent'
+)
+pkgver=2.11.0
 _tag=dev-v2.10.0-1
 pkgrel=1
 arch=('x86_64')
@@ -21,6 +26,8 @@ makedepends=(
   'parted'
   'libxkbcommon'
   'icu'
+  'polkit'
+  'systemd-libs'
 )
 backup=(
   'etc/pam.d/jappeos-greeter'
@@ -54,6 +61,13 @@ build() {
         -DCMAKE_BUILD_TYPE=Release \
         -DCMAKE_INSTALL_PREFIX=/usr
   cmake --build jappeos_system_notification_agent/build
+
+  # jappeos_authentication_agent
+
+  cmake -S jappeos_authentication_agent -B jappeos_authentication_agent/build -G Ninja \
+    -DCMAKE_BUILD_TYPE=Release \
+    -DCMAKE_INSTALL_PREFIX=/usr
+  cmake --build jappeos_authentication_agent/build
 }
 
 package_jappeos_core() {
@@ -110,4 +124,22 @@ package_jappeos_system_notification_agent() {
 
   DESTDIR="$pkgdir" cmake --install jappeos_system_notification_agent/build
   install -Dm644 LICENSE "$pkgdir/usr/share/licenses/jappeos_system_notification_agent/LICENSE"
+}
+
+package_jappeos_authentication_agent() {
+  pkgdesc="Polkit authentication agent for JappeOS."
+  depends=(
+    'dbus'
+    'systemd'
+    'systemd-libs'
+    'glib2'
+    'polkit'
+    'gcc-libs'
+    'glibc'
+  )
+
+  cd "$srcdir/$pkgbase-$_tag"
+
+  DESTDIR="$pkgdir" cmake --install jappeos_authentication_agent/build
+  install -Dm644 LICENSE "$pkgdir/usr/share/licenses/jappeos_authentication_agent/LICENSE"
 }
