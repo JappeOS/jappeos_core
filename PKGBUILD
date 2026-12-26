@@ -7,7 +7,7 @@ pkgname=(
   'jappeos_authentication_agent'
 )
 pkgver=2.11.0
-_tag=dev-v2.10.0-1
+_tag=dev-v2.11.0-1
 pkgrel=1
 arch=('x86_64')
 url="https://github.com/JappeOS/$pkgbase"
