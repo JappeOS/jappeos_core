@@ -1,0 +1,55 @@
+<!DOCTYPE node PUBLIC "-//freedesktop//DTD D-BUS Object Introspection 1.0//EN"
+                      "http://www.freedesktop.org/standards/dbus/1.0/introspect.dtd">
+<node>
+  <interface name="org.jappeos.Authentication1">
+    <method name="GetSessions">
+      <arg name="sessions" type="ao" direction="out"/>
+    </method>
+
+    <signal name="SessionAdded">
+      <arg name="session" type="o"/>
+    </signal>
+
+    <signal name="SessionRemoved">
+      <arg name="session" type="o"/>
+    </signal>
+  </interface>
+
+  <!-- /org/jappeos/Authentication1/Session/<id>. Filter by LoginSessionId before displaying. -->
+  <interface name="org.jappeos.Authentication1.Session">
+    <!-- Identities contains pairs of canonical identity and display name.
+         State is selecting-identity, authenticating, waiting-for-response or a Completed result. -->
+    <property name="ActionId" type="s" access="read"/>
+    <property name="Message" type="s" access="read"/>
+    <property name="IconName" type="s" access="read"/>
+    <property name="LoginSessionId" type="s" access="read"/>
+    <property name="Details" type="a{ss}" access="read"/>
+    <property name="Identities" type="a(ss)" access="read"/>
+    <property name="State" type="s" access="read"/>
+    <property name="SelectedIdentity" type="s" access="read"/>
+    <property name="Prompt" type="s" access="read"/>
+    <property name="EchoOn" type="b" access="read"/>
+    <property name="PromptId" type="t" access="read"/>
+    <property name="InfoMessage" type="s" access="read"/>
+    <property name="ErrorMessage" type="s" access="read"/>
+    <property name="AttemptsRemaining" type="u" access="read"/>
+
+    <method name="SelectIdentity">
+      <arg name="identity" type="s" direction="in"/>
+    </method>
+
+    <!-- Only answer the current PromptId while waiting-for-response. Hide input unless EchoOn.
+         Each response is one line without LF, at most 4095 bytes on Linux. -->
+    <method name="Respond">
+      <arg name="promptId" type="t" direction="in"/>
+      <arg name="response" type="s" direction="in"/>
+    </method>
+
+    <method name="Cancel"/>
+
+    <!-- Result is succeeded, failed or cancelled. -->
+    <signal name="Completed">
+      <arg name="result" type="s"/>
+    </signal>
+  </interface>
+</node>

@@ -1,0 +1,21 @@
+[Unit]
+Description=JappeOS Authentication Agent
+After=graphical-session.target
+PartOf=graphical-session.target
+StartLimitIntervalSec=300
+StartLimitBurst=5
+
+[Service]
+Type=dbus
+UnsetEnvironment=POLKIT_DEBUG
+BusName=org.jappeos.Authentication1
+ExecStart=@CMAKE_INSTALL_FULL_LIBDIR@/jappeos_authentication_agent/jappeos_authentication_agent
+
+Restart=on-failure
+RestartSec=2s
+
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=graphical-session.target
