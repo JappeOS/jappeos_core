@@ -23,8 +23,5 @@ using namespace JappeStudios::JappeOS::DaemonCore;
 
 CREATE_DAEMON(
     [] { return new JappeStudios::JappeOS::NotificationManager::NotificationManagerService(); },
-    DaemonDBusConfig(
-        ([] { return new DBus::Connection(DBUS_BUS_SESSION); }),
-        "org.freedesktop.Notifications"
-    )
+    DaemonDBusConfig::Session("org.freedesktop.Notifications")
 );

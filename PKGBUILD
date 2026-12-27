@@ -6,7 +6,7 @@ pkgname=(
   'jappeos_system_notification_agent'
   'jappeos_authentication_agent'
 )
-pkgver=2.11.0
+pkgver=2.11.1
 _tag=dev-v2.10.0-1
 pkgrel=1
 arch=('x86_64')
