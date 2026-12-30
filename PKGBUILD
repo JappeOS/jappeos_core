@@ -5,10 +5,11 @@ pkgname=(
   'jappeos_notification_manager'
   'jappeos_system_notification_agent'
   'jappeos_authentication_agent'
+  'jappeos_virtual_realityd'
 )
 pkgver=2.12.0
 _tag=dev-v2.12.0-1
-pkgrel=1
+pkgrel=2
 arch=('x86_64')
 url="https://github.com/JappeOS/$pkgbase"
 license=('AGPL-3.0-or-later')
@@ -68,6 +69,13 @@ build() {
     -DCMAKE_BUILD_TYPE=Release \
     -DCMAKE_INSTALL_PREFIX=/usr
   cmake --build jappeos_authentication_agent/build
+
+  # jappeos_virtual_realityd
+
+  cmake -S jappeos_virtual_realityd -B jappeos_virtual_realityd/build -G Ninja \
+    -DCMAKE_BUILD_TYPE=Release \
+    -DCMAKE_INSTALL_PREFIX=/usr
+  cmake --build jappeos_virtual_realityd/build
 }
 
 package_jappeos_core() {
@@ -142,4 +150,29 @@ package_jappeos_authentication_agent() {
 
   DESTDIR="$pkgdir" cmake --install jappeos_authentication_agent/build
   install -Dm644 LICENSE "$pkgdir/usr/share/licenses/jappeos_authentication_agent/LICENSE"
+}
+
+package_jappeos_virtual_realityd() {
+  pkgdesc="Virtual reality management daemon for JappeOS."
+  depends=(
+    'dbus'
+    'systemd'
+    'glibc'
+    'gcc-libs'
+
+    # OpenXR
+    'openxr'
+
+    # VR backend
+    'wivrn-server'
+
+    # OpenVR compatibility
+    'xrizer'
+    'opencomposite'
+  )
+
+  cd "$srcdir/$pkgbase-$_tag"
+
+  DESTDIR="$pkgdir" cmake --install jappeos_virtual_realityd/build
+  install -Dm644 LICENSE "$pkgdir/usr/share/licenses/jappeos_virtual_realityd/LICENSE"
 }
