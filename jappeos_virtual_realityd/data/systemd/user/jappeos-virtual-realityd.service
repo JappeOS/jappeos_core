@@ -1,0 +1,21 @@
+[Unit]
+Description=JappeOS Virtual Reality Daemon
+PartOf=graphical-session.target
+After=graphical-session.target
+StartLimitIntervalSec=300
+StartLimitBurst=5
+
+[Service]
+Type=simple
+ExecStart=@CMAKE_INSTALL_FULL_LIBDIR@/jappeos_virtual_realityd/jappeos_virtual_realityd
+KillMode=mixed
+TimeoutStopSec=15s
+
+Restart=on-failure
+RestartSec=2s
+
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=graphical-session.target

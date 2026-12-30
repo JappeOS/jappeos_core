@@ -1,0 +1,43 @@
+<!DOCTYPE node PUBLIC "-//freedesktop//DTD D-BUS Object Introspection 1.0//EN"
+                      "http://www.freedesktop.org/standards/dbus/1.0/introspect.dtd">
+<node>
+  <interface name="org.jappeos.VirtualReality1">
+    <method name="SetState">
+      <arg name="state" type="b" direction="in"/>
+    </method>
+
+    <method name="EnablePairing">
+      <arg name="TimeoutSecs" type="i" direction="in"/>
+      <arg name="Pin" type="s" direction="out"/>
+    </method>
+
+    <method name="DisablePairing"/>
+    <method name="DisconnectDevice"/>
+
+    <method name="ForgetDevice">
+      <arg name="deviceId" type="s" direction="in"/>
+    </method>
+
+    <method name="RenameDevice">
+      <arg name="deviceId" type="s" direction="in"/>
+      <arg name="name" type="s" direction="in"/>
+    </method>
+
+    <property name="BackendAvailable" type="b" access="read"/>
+    <property name="BackendRunning" type="b" access="read"/>
+    <property name="HeadsetConnected" type="b" access="read"/>
+    <property name="SessionRunning" type="b" access="read"/>
+    <property name="PairingEnabled" type="b" access="read"/>
+    <property name="HeadsetName" type="s" access="read"/>
+    <!-- array (first: name, second: public key, third: last connection timestamp (seconds since epoch, or 0)): -->
+    <property name="PairedDevices" type="a(ssx)" access="read"/>
+    <property name="SupportedRefreshRates" type="ad" access="read"/>
+    <property name="HandTrackingSupported" type="b" access="read"/>
+    <property name="EyeTrackingSupported" type="b" access="read"/>
+    <property name="FaceTrackingSupported" type="b" access="read"/>
+
+    <signal name="BackendError">
+      <arg type="s" name="message"/>
+    </signal>
+  </interface>
+</node>
