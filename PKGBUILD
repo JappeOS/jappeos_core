@@ -8,7 +8,7 @@ pkgname=(
   'jappeos_virtual_realityd'
 )
 pkgver=2.13.1
-_tag=dev-v2.13.0-1
+_tag=dev-v2.13.1-1
 pkgrel=1
 arch=('x86_64')
 url="https://github.com/JappeOS/$pkgbase"
