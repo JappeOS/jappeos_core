@@ -212,6 +212,7 @@ namespace JappeStudios::JappeOS::JappeOSCore::Services::Locale
         const auto [locale, interactive] = message.GetArgs<std::string, bool>();
         // TODO: Implement auth and interactive
         SetLocale(locale);
+        Message::CreateMethodReturn(message).Send(*_conn);
     }
 
     void LocaleService::OnGetTimezones(const Message& message) const
@@ -225,6 +226,7 @@ namespace JappeStudios::JappeOS::JappeOSCore::Services::Locale
     {
         const auto [timezone, interactive] = message.GetArgs<std::string, bool>();
         SetTimezone(timezone, interactive);
+        Message::CreateMethodReturn(message).Send(*_conn);
     }
 
     void LocaleService::OnGetKeyboardLayoutInfo(const Message& message) const
