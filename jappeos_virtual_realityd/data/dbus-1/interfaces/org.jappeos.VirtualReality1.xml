@@ -28,6 +28,9 @@
     <property name="HeadsetConnected" type="b" access="read"/>
     <property name="SessionRunning" type="b" access="read"/>
     <property name="PairingEnabled" type="b" access="read"/>
+    <property name="PairingPin" type="s" access="read">
+      <annotation name="org.freedesktop.DBus.Property.EmitsChangedSignal" value="invalidates"/>
+    </property>
     <property name="HeadsetName" type="s" access="read"/>
     <!-- array (first: name, second: public key, third: last connection timestamp (seconds since epoch, or 0)): -->
     <property name="PairedDevices" type="a(ssx)" access="read"/>

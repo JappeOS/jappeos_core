@@ -40,6 +40,7 @@ namespace JappeStudios::JappeOS::VirtualRealityd::Backends
         Event<bool> OnIsHeadsetConnectedChanged {"OnIsHeadsetConnectedChanged"};
         Event<bool> OnIsSessionRunningChanged {"OnIsSessionRunningChanged"};
         Event<bool> OnIsPairingEnabledChanged {"OnIsPairingEnabledChanged"};
+        Event<std::string> OnPairingPinChanged {"OnPairingPinChanged"};
         Event<std::string> OnHeadsetNameChanged {"OnHeadsetNameChanged"};
         Event<std::string> OnConfigurationChanged {"OnConfigurationChanged"};
         Event<PairedDevicesList> OnPairedDevicesChanged {"OnPairedDevicesChanged"};
@@ -57,6 +58,7 @@ namespace JappeStudios::JappeOS::VirtualRealityd::Backends
         [[nodiscard]] bool IsHeadsetConnected() const;
         [[nodiscard]] bool IsSessionRunning() const;
         [[nodiscard]] bool IsPairingEnabled() const;
+        [[nodiscard]] std::string GetPairingPin() const;
         [[nodiscard]] std::string GetHeadsetName() const;
         [[nodiscard]] std::string GetConfiguration() const;
         [[nodiscard]] PairedDevicesList GetPairedDevices() const;
@@ -88,6 +90,7 @@ namespace JappeStudios::JappeOS::VirtualRealityd::Backends
         SignalSubscription _subHeadsetConnectionChanged;
         SignalSubscription _subSessionRunningChanged;
         SignalSubscription _subPairingEnabledChanged;
+        SignalSubscription _subPairingPinChanged;
         SignalSubscription _subHeadsetNameChanged;
         SignalSubscription _subConfigurationChanged;
         SignalSubscription _subPairedDevicesChanged;
@@ -102,6 +105,7 @@ namespace JappeStudios::JappeOS::VirtualRealityd::Backends
         bool _isHeadsetConnected = false;
         bool _isSessionRunning = false;
         bool _isPairingEnabled = false;
+        std::string _pairingPin;
         std::string _headsetName;
         std::string _configuration;
         PairedDevicesList _pairedDevices;
@@ -117,6 +121,8 @@ namespace JappeStudios::JappeOS::VirtualRealityd::Backends
         void HandleHeadsetConnected(bool connected);
         void HandleSessionRunning(bool sessionRunning);
         void HandlePairingEnabled(bool enabled);
+        void RefreshPairingPin();
+        void HandlePairingPinChanged(std::string pin);
         void HandleHeadsetNameChanged(std::string name);
         void HandleConfigurationChanged(std::string config);
         void HandlePairedDevicesChanged(PairedDevicesList devices);

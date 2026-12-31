@@ -7,9 +7,9 @@ pkgname=(
   'jappeos_authentication_agent'
   'jappeos_virtual_realityd'
 )
-pkgver=2.12.0
+pkgver=2.13.0
 _tag=dev-v2.12.0-2
-pkgrel=2
+pkgrel=1
 arch=('x86_64')
 url="https://github.com/JappeOS/$pkgbase"
 license=('AGPL-3.0-or-later')

@@ -55,6 +55,13 @@ namespace JappeStudios::JappeOS::VirtualRealityd::Backends
                 [this](const bool& enabled) { HandlePairingEnabled(enabled); }
             )
         ),
+        _subPairingPinChanged(
+            _proxy.SubscribePropertyChanged<std::string>(
+                "Pin",
+                [this](const std::string& pin) { HandlePairingPinChanged(pin); },
+                [this] { RefreshPairingPin(); }
+            )
+        ),
         _subHeadsetNameChanged(
             _proxy.SubscribePropertyChanged<std::string>(
                 "SystemName",
@@ -140,6 +147,7 @@ namespace JappeStudios::JappeOS::VirtualRealityd::Backends
     bool WiVRnBackend::IsHeadsetConnected() const { return _isHeadsetConnected; }
     bool WiVRnBackend::IsSessionRunning() const { return _isSessionRunning; }
     bool WiVRnBackend::IsPairingEnabled() const { return _isPairingEnabled; }
+    std::string WiVRnBackend::GetPairingPin() const { return _pairingPin; }
     std::string WiVRnBackend::GetHeadsetName() const { return _headsetName; }
     std::string WiVRnBackend::GetConfiguration() const { return _configuration; }
     PairedDevicesList WiVRnBackend::GetPairedDevices() const { return _pairedDevices; }
@@ -277,7 +285,30 @@ namespace JappeStudios::JappeOS::VirtualRealityd::Backends
         if (enabled == _isPairingEnabled)
             return;
         _isPairingEnabled = enabled;
+        RefreshPairingPin();
         OnIsPairingEnabledChanged(_isPairingEnabled);
+    }
+
+    void WiVRnBackend::RefreshPairingPin()
+    {
+        // WiVRn may already be pairing when we connect, or send Pin before PairingEnabled.
+        try
+        {
+            HandlePairingPinChanged(_isPairingEnabled ? _proxy.GetProperty<std::string>("Pin") : std::string());
+        }
+        catch (const DBusException&)
+        {
+            HandlePairingPinChanged(std::string());
+            Log().Err("Failed to read the WiVRn pairing PIN.");
+        }
+    }
+
+    void WiVRnBackend::HandlePairingPinChanged(std::string pin)
+    {
+        if ((!_isPairingEnabled && !pin.empty()) || pin == _pairingPin)
+            return;
+        _pairingPin = std::move(pin);
+        OnPairingPinChanged(_pairingPin);
     }
 
     void WiVRnBackend::HandleHeadsetNameChanged(std::string name)

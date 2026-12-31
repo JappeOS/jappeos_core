@@ -37,6 +37,12 @@ namespace JappeStudios::JappeOS::VirtualRealityd
         _eyeTrackingSupported (_conn, _iface, "EyeTrackingSupported",  false),
         _faceTrackingSupported(_conn, _iface, "FaceTrackingSupported", false)
     {
+        // Prop would include the PIN in every change broadcast.
+        _iface.RegisterProperty<std::string>("PairingPin", [this]
+        {
+            return _backend ? _backend->GetPairingPin() : std::string();
+        });
+
         _iface.RegisterMethod("SetState",         [&](const auto& m) { OnSetState(m); });
         _iface.RegisterMethod("EnablePairing",    [&](const auto& m) { OnEnablePairing(m); });
         _iface.RegisterMethod("DisablePairing",   [&](const auto& m) { OnDisablePairing(m); });
@@ -86,6 +92,9 @@ namespace JappeStudios::JappeOS::VirtualRealityd
                 _backend->OnIsPairingEnabledChanged.Subscribe(
                     [&](const bool& v) { HandleBackendPairingEnabled(v); }
                 );
+                _backend->OnPairingPinChanged.Subscribe(
+                    [&](const std::string&) { InvalidatePairingPin(); }
+                );
                 _backend->OnHeadsetNameChanged.Subscribe(
                     [&](const std::string& v) { HandleHeadsetName(v); }
                 );
@@ -110,6 +119,8 @@ namespace JappeStudios::JappeOS::VirtualRealityd
                 HandleBackendHeadsetConnected(_backend->IsHeadsetConnected());
                 HandleBackendSessionRunning(_backend->IsSessionRunning());
                 HandleBackendPairingEnabled(_backend->IsPairingEnabled());
+                if (!_backend->GetPairingPin().empty())
+                    InvalidatePairingPin();
                 HandleHeadsetName(_backend->GetHeadsetName());
                 HandlePairedDevices(_backend->GetPairedDevices());
                 HandleSupportedRefreshRates(_backend->GetSupportedRefreshRates());
@@ -131,7 +142,10 @@ namespace JappeStudios::JappeOS::VirtualRealityd
         }
 
         Log().Info("Stopping backend.");
+        const bool hadPairingPin = !_backend->GetPairingPin().empty();
         _backend = nullptr;
+        if (hadPairingPin)
+            InvalidatePairingPin();
         HandleBackendAvailable(false);
         HandleBackendRunning(false);
         HandleBackendHeadsetConnected(false);
@@ -192,6 +206,21 @@ namespace JappeStudios::JappeOS::VirtualRealityd
         const auto [deviceId, name] = message.GetArgs<std::string, std::string>();
         RequireBackend().RenameKey(deviceId, name);
         Message::CreateMethodReturn(message).Send(_conn);
+    }
+
+    void VirtualRealityService::InvalidatePairingPin() const
+    {
+        auto signal = Message::CreateSignal(
+            _object.GetPath(),
+            InterfaceName("org.freedesktop.DBus.Properties"),
+            "PropertiesChanged"
+        );
+        signal.SetArgs(
+            _iface.GetName().ToString(),
+            std::map<std::string, DBusVariant>{},
+            std::vector<std::string>{"PairingPin"}
+        );
+        signal.Send(_conn);
     }
 
     void VirtualRealityService::EmitBackendError(const std::string& errorMessage) const

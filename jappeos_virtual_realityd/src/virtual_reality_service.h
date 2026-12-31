@@ -63,6 +63,7 @@ namespace JappeStudios::JappeOS::VirtualRealityd
         void OnForgetDevice(const Message& message) const;
         void OnRenameDevice(const Message& message) const;
 
+        void InvalidatePairingPin() const;
         void EmitBackendError(const std::string& errorMessage) const;
 
         void HandleBackendAvailable(bool available);
